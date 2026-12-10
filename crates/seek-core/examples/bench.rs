@@ -26,6 +26,20 @@ fn main() {
     let walk_ms = t.elapsed().as_millis();
     let (n, bytes) = walk::count(&node);
 
+    // Quick re-index of the same tree with nothing changed (what "Re-index now" does).
+    {
+        let mut idx = Index::new();
+        let rid = idx.push(&root, NO_PARENT, Kind::Folder, 0, false, true);
+        walk::flatten(pool.install(|| walk::walk(&root, &ctx)), rid, &mut idx);
+        idx.finish();
+        let t = Instant::now();
+        let prior = walk::Prior::new(&idx, i64::MAX / 2);
+        let prior_ms = t.elapsed().as_millis();
+        let t = Instant::now();
+        let quick = pool.install(|| walk::walk_quick(&root, prior.root(&root), &ctx, &prior));
+        println!("quick re-index (nothing changed): {} ms walk + {prior_ms} ms setup, {} entries (full walk: {walk_ms} ms)", t.elapsed().as_millis(), walk::count(&quick).0);
+    }
+
     let t = Instant::now();
     let mut idx = Index::with_capacity(n * copies + copies, bytes * copies);
     let mut node = Some(node);
@@ -51,7 +65,12 @@ fn main() {
     let save_ms = t.elapsed().as_millis();
     let t = Instant::now();
     let loaded = seek_core::persist::load_index(&tmp, 1).unwrap();
-    println!("cache           save {save_ms} ms, load {} ms ({} entries, {:.1} MB on disk)", t.elapsed().as_millis(), loaded.live(), std::fs::metadata(&tmp).unwrap().len() as f64 / 1e6);
+    println!(
+        "cache           save {save_ms} ms, load {} ms ({} entries, {:.1} MB on disk)",
+        t.elapsed().as_millis(),
+        loaded.live(),
+        std::fs::metadata(&tmp).unwrap().len() as f64 / 1e6
+    );
     let _ = std::fs::remove_file(&tmp);
 
     let cancel = AtomicU64::new(1);

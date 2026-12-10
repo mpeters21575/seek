@@ -56,10 +56,7 @@ pub fn modified_at(unix: i64, now: DateTime<Local>) -> String {
 pub fn start_of_yesterday() -> i64 {
     let now = Local::now();
     let y = now.date_naive().pred_opt().unwrap_or(now.date_naive());
-    y.and_hms_opt(0, 0, 0)
-        .and_then(|d| Local.from_local_datetime(&d).earliest())
-        .map(|d| d.timestamp())
-        .unwrap_or(now.timestamp() - 2 * 86_400)
+    y.and_hms_opt(0, 0, 0).and_then(|d| Local.from_local_datetime(&d).earliest()).map(|d| d.timestamp()).unwrap_or(now.timestamp() - 2 * 86_400)
 }
 
 #[cfg(test)]

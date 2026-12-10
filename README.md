@@ -1,29 +1,156 @@
+<div align="center">
+
 # Seek
 
-**The search Windows 11 is missing.** On a Mac you press ⌘ Space, type three letters and
-the file is there. On Windows the Start-menu search is slow, mixes in web results and
-can't find half your files. Seek fixes that: press **Ctrl + Space** anywhere and start typing.
+### The missing search engine in Windows — written in Rust
 
-![Seek: results for "inv" with the preview pane](docs/screenshots/search.jpg)
+Press **Ctrl + Space** anywhere, type three letters, and the file is there.<br>
+Files, folders, apps and the text inside your documents, in milliseconds.
 
-- **Instant.** Every file, folder and app on your drives is in memory; results update on
-  each keystroke, with typos forgiven (`invc` finds *Invoice*).
-- **Searches inside documents.** PDF, Word, PowerPoint, Excel, Markdown and code, whole
-  documents, not just names.
-- **See before you open.** The right pane previews the selected file. Press **Space** for
-  Quick Look, the full file in a large window, like on a Mac.
-- **Stays out of the way.** An empty search box is just the search bar. Seek lives in
-  the tray, starts with Windows, and keeps itself up to date as files change.
-- **Small and local.** One 3 MB installer, no admin rights, no account, nothing leaves
-  your PC. Written in Rust.
+![Rust](https://img.shields.io/badge/engine-100%25%20Rust-b7410e?logo=rust&logoColor=white)
+![Windows 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?logo=windows&logoColor=white)
+![Installer](https://img.shields.io/badge/installer-~3%20MB-2ea043)
+![Offline](https://img.shields.io/badge/data-never%20leaves%20your%20PC-555)
+
+![Seek: results for "inv", duplicates folded into one row, preview pane on the right](docs/screenshots/search.jpg)
+
+</div>
+
+On a Mac you press ⌘ Space and your file appears. On Windows the Start-menu search is
+slow, mixes in Bing results and can't find half your files. **Seek** is the
+Spotlight-style launcher Windows never shipped: one hotkey, instant results, a real
+preview, and nothing sent anywhere.
+
+## Highlights
+
+| | |
+|---|---|
+| ⚡ **Instant** | Every file, folder and app is held in a compact in-memory index. Results update on every keystroke in about **2 ms**, typos forgiven (`invc` finds *Invoice*). |
+| 📄 **Searches inside documents** | PDF, Word, PowerPoint, Excel, ODT, Markdown and ~80 code formats: whole documents, not just names. |
+| 👁 **Quick Look** | Press **Space** on any result: PDFs, images, video, audio, code, and **Word, Excel and PowerPoint laid out** with headings, tables and pictures. Office does not need to be installed. |
+| 🧩 **Duplicates spotted** | Files with the same name and size fold into one row with a **"3 copies"** badge and every location listed. |
+| 🔎 **Precise when you need it** | `finance inv` searches the folder path too, `invoice .pdf` keeps only PDFs, `docs/rep` searches inside matching folders. |
+| 🔄 **Always current** | A file watcher applies changes in ~250 ms. *Re-index now* re-reads only folders that changed. |
+| 🎨 **Yours** | Dark, light or system theme, any accent colour, three densities, your own logo and company name in the header and tray. |
+| 🔒 **Small and local** | ~3 MB installer, no admin rights, no account, no telemetry. Upgrades install in place. |
 
 | Quick Look (Space) | Actions (Shift + F10, right-click) |
 |---|---|
-| ![Quick Look showing a Word document with its headings, table and bullets](docs/screenshots/quick-look.jpg) | ![Actions menu: Open with, Rename, Move to Recycle Bin, results grouped by type](docs/screenshots/actions.jpg) |
+| ![Quick Look showing a Word document with its headings, table and bullets](docs/screenshots/quick-look.jpg) | ![Actions menu with results grouped by type](docs/screenshots/actions.jpg) |
 
-![Settings: hotkey, behaviour, what to index, look and feel](docs/screenshots/settings.jpg)
+| Light theme | Settings |
+|---|---|
+| ![Light theme: "invoice" with a duplicate set expanded](docs/screenshots/light.jpg) | ![Settings: hotkey, behaviour, what to index, look and feel, branding](docs/screenshots/settings.jpg) |
 
-*Screenshots use the built-in sample data (open `crates/seek-app/ui/index.html` in a browser).*
+*Screenshots use the built-in sample data: open `crates/seek-app/ui/index.html` in a browser.*
+
+## Benchmarks
+
+Measured, not estimated. Every number below comes from `crates/seek-core/examples/bench.rs`
+or `soak.rs`, and says which machine it ran on. **None of it was measured on Windows yet.**
+Run it on your own folders:
+
+```
+cargo run --release -p seek-core --example bench -- C:\Users\you
+cargo run --release -p seek-core --example soak  -- C:\Users\you
+```
+
+### At a glance
+
+| | |
+|---|---|
+| Per keystroke, 1.14 million entries (Apple M5, 10 cores) | **0.4 – 6.5 ms** |
+| Per keystroke, 110k entries (4-core Linux container) | **0.1 – 2.2 ms** |
+| 20,000 queries typed letter by letter while files change, 109k files + 50k documents' text | **1.7 ms median, 3.6 ms p99**, worst 20 ms |
+| Memory over that whole soak (search process; document text read in a separate worker) | **147 – 179 MB**, flat |
+| Index in RAM | **87 – 97 bytes per entry** (1.1M entries: 107 MB incl. lookup map) |
+| Load the saved index | **6 ms** for 110k entries, **60 ms** for 1.1M (4-core container); 13 ms for 1M on the M5 |
+| *Re-index now* when nothing changed (110k entries) | **10 ms** instead of a 43 ms full walk |
+
+### Typing, 1.1 million entries, 4 cores
+
+The `/usr` tree of a Linux container indexed 10 times over (1,100,720 entries), so the
+match counts are large. "fresh" scans every entry, "refine" only re-checks what the
+previous keystroke matched.
+
+| Keystroke | Kind | Time | Matches |
+|---|---|---:|---:|
+| `i` | fresh | 16.6 ms | 626,030 |
+| `in` | refine | 15.0 ms | 312,460 |
+| `inv` | refine | 4.9 ms | 64,780 |
+| `invo` | refine | 1.7 ms | 9,240 |
+| `invoice` | refine | 1.2 ms | 2,440 |
+| `r` → `report` | fresh, then refine | 12.6 → 2.1 ms | 469,180 → 4,830 |
+| `m` → `main` | fresh, then refine | 10.2 → 3.6 ms | 376,050 → 44,670 |
+| `r` → `readme` | fresh, then refine | 12.5 → 1.1 ms | 469,180 → 2,770 |
+
+### Worst case: every query from scratch
+
+No refinement, 20 runs each, 4-core Linux container.
+
+| Query | 110k entries, median | 1.1M entries, median / p95 |
+|---|---:|---:|
+| `e` | 2.0 ms | 16.5 / 17.3 ms |
+| `in` | 1.9 ms | 16.2 / 17.0 ms |
+| `inv` | 0.9 ms | 5.9 / 6.5 ms |
+| `invoice` | 0.4 ms | 2.4 / 2.4 ms |
+| `finance inv` | 0.7 ms | 3.7 / 3.8 ms |
+| `docs/rep` | 1.4 ms | 8.7 / 9.1 ms |
+| `xyzzyq` (no match) | 0.2 ms | 1.2 / 1.3 ms |
+
+One-letter queries over a million entries are the slowest case (~16 ms on 4 cores); the
+UI only shows the top 100, and the next keystroke cancels the search still running.
+More cores scale this down: the M5 does the same work in at most 6.5 ms.
+
+### Soak: weeks of use, compressed
+
+`soak.rs` indexes 109k files with the text of 50k documents, then types 20,000 queries
+letter by letter while creating, renaming and deleting files the whole time.
+
+| | |
+|---|---|
+| Search latency | 1.67 ms median, 3.6 ms p99, 20.5 ms worst |
+| Resident memory | 147 MB at start, 179 MB at most, no upward trend |
+| Engine data (name index + document index) | 62 MB |
+| Before the fixes in 0.5.0 | 860 MB at start growing to 2.2 GB; worst query 230 ms |
+
+## Built to run for weeks
+
+Seek sits in the tray all day, so stability got the same attention as speed:
+
+- **Hostile files can't take it down.** PDFs are pre-scanned for absurd nesting and
+  decompression bombs before the parser sees them (both would abort the process, which
+  no `catch_unwind` can stop). Office files have per-document text, image and nesting
+  budgets. Regression tests feed it a 1 MB PDF that inflates to 200 MB, 100,000 nested
+  brackets, 2 million `&` characters and a 2 KB spreadsheet that used to expand to 2 GB.
+- **No disk access while holding a lock.** A disconnected network drive can block a
+  file check for seconds; those checks run off the search path.
+- **Document reading in its own process.** Text is pulled out of PDFs and Office files
+  by a separate `seek.exe --content-worker` process at below-normal priority. It writes a
+  compact `content.idx` and exits, so its peak memory is returned to Windows the moment
+  it is done and a parser crash can't take the launcher with it.
+- **Bounded memory.** Caches are capped, the document index is built from interned word
+  ids (4 bytes per word instead of a heap string), and the app uses mimalloc, which
+  returns memory to Windows after rebuilds. A soak test of 20,000 searches with constant
+  file churn shows no growth.
+- **Self-healing.** If the indexer thread ever panics it restarts with a fresh scan
+  instead of silently stopping live updates. The index is saved on log-off and during
+  upgrades, not only on Quit.
+- **Least privilege.** The web view can read exactly one file from disk: the one open in
+  Quick Look. Destructive actions accept only full item paths, never a drive root or a
+  wildcard, and deleting on a drive without a Recycle Bin asks first.
+
+## How it's built
+
+```
+crates/seek-core   the engine, 100% Rust: index, matcher, walker, watcher,
+                   document index, PDF/Office readers, previews (49 tests)
+crates/seek-app    Tauri 2 shell: windows, global hotkey, tray, installer hooks;
+                   ui/ is plain HTML/CSS/JS, no framework, no build step
+```
+
+All indexing, matching and file parsing is Rust. The window is a WebView2 page
+(preinstalled on Windows 11) that renders at most 100 rows.
 
 ## Keys
 
@@ -37,13 +164,18 @@ can't find half your files. Seek fixes that: press **Ctrl + Space** anywhere and
 | F2 | Rename |
 | Del | Move to the Recycle Bin (after moving with ↑/↓; while typing, Del edits the text). Asks first. |
 | Shift + F10, Menu key, right-click | All actions for the selected result |
-| Space | **Quick Look**: after moving with ↑/↓, Space opens the selected file full-size. ↑/↓ moves to the next file, PgUp/PgDn scrolls, Space or Esc closes. Any letter you type goes back to the search, and Shift + Space always types a space. |
+| Space | **Quick Look**: opens the selected result full-size, the first one included, no arrow keys needed. ↑/↓ moves to the next file, PgUp/PgDn scrolls, Space or Esc closes. Typing a letter goes back to the search; if Quick Look was opened while typing, the space is kept, so `finance inv` still types normally. Shift + Space always types a space. |
 | Ctrl + G | Group results: None · Folder · Type · Size (also the switch at the right of the scope row) |
 | Tab / Shift + Tab | Next / previous scope (All · Files · Folders · Apps · Recent) |
 | Esc | Clear the query; press again to hide |
 | Ctrl + , | Settings |
 
-The preview pane shows images, the first lines of text and code files, the text of
+Results have file-type icons ([Phosphor](https://phosphoricons.com), MIT): PDF, Word,
+Excel, PowerPoint, images, video, audio, archives and the common code formats each get their
+own icon and a muted colour. They are one inline SVG sprite, so a row's icon is a single
+cloned `<use>` element: no image loading, nothing extra per keystroke.
+
+The preview pane shows the full path of the selection under its details, and images, the first lines of text and code files, the text of
 PDF (first pages, so large PDFs show quickly), DOCX, PPTX and XLSX files, and a folder's
 contents. Anything else gets a badge with its type.
 
@@ -65,9 +197,13 @@ Grouping by size puts the largest files first; folder and type groups are ordere
 
 ### Installer (recommended)
 
-Download `Seek_0.3.0_x64-setup.exe` (from the GitHub release, or `dist/` after a build) and run it.
+Download `Seek_0.5.1_x64-setup.exe` (from the GitHub release, or `dist/` after a build) and run it.
 
 - It installs for your user only, with no admin rights, to `%LOCALAPPDATA%\Seek`.
+- **Upgrading:** run the new installer over an existing Seek. It closes Seek, replaces the
+  program in place and starts it again, without asking anything: no uninstall step, settings,
+  history, index, shortcuts and the start-up choice are kept. Installing an *older* version
+  over a newer one still shows the full installer (so nothing is downgraded by accident).
 - It adds a Start-menu entry and starts Seek at login, hidden in the tray, so
   **Ctrl + Space** works right away. Turn this off with **Start with Windows** in
   Settings (or in *Task Manager → Startup apps*; Settings shows either change).
@@ -76,8 +212,8 @@ Download `Seek_0.3.0_x64-setup.exe` (from the GitHub release, or `dist/` after a
 - Uninstall from *Settings → Apps*. Tick *Delete the application data* to also remove
   settings, history and the index caches.
 
-The installer is unsigned, so SmartScreen warns on first run: choose
-*More info → Run anyway*.
+The installer is unsigned, so Windows shows *Unknown publisher* and SmartScreen warns on
+first run: choose *More info → Run anyway*. Only a code-signing certificate removes this.
 
 ### Portable
 
@@ -91,7 +227,7 @@ and run `Seek.exe`. For auto-start, put a shortcut with the argument `--hidden` 
 brew install rustup mingw-w64 nsis
 rustup target add x86_64-pc-windows-gnu
 cargo install tauri-cli --version "^2"
-./scripts/build-windows.sh      # → dist/Seek_0.3.0_x64-setup.exe + dist/Seek-windows-x64.zip
+./scripts/build-windows.sh      # → dist/Seek_0.5.1_x64-setup.exe + dist/Seek-windows-x64.zip
 ```
 
 The script sets a UTF-8 locale: Homebrew's `makensis` crashes (`std::bad_alloc`) without one.
@@ -103,7 +239,7 @@ winget install Rustlang.Rustup
 winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
 cargo install tauri-cli --version "^2"
 cd crates\seek-app
-cargo tauri build          # → target\release\bundle\nsis\Seek_0.3.0_x64-setup.exe
+cargo tauri build          # → target\release\bundle\nsis\Seek_0.5.1_x64-setup.exe
 ```
 
 The MSVC build links the WebView2 loader statically, so it needs no DLL.
@@ -134,22 +270,20 @@ so most entries are rejected almost for free.
 6. **Fast scanning on Windows.** `FindFirstFileExW` with `FindExInfoBasic` and
    `FIND_FIRST_EX_LARGE_FETCH` returns names, attributes and modified dates in bulk,
    without a `stat` per file. Every folder is listed on its own worker thread.
-7. **Live updates.** The `ReadDirectoryChangesW` watcher (via `notify`) applies creates,
+7. **Quick re-index.** Adding, removing or renaming an entry changes its folder's modified
+   time on NTFS and ReFS. *Re-index now* reads each folder's own time (`GetFileAttributesExW`,
+   no handle, no listing) and lists only folders whose time changed; the rest is copied from
+   the index. No hashing: that would read every byte of every file. Not seen this way: a file
+   whose contents changed while Seek wasn't running keeps its old size and date until the next
+   full scan (at every start-up, or *Full rebuild*). FAT/exFAT drives always get a full walk.
+8. **Live updates.** The `ReadDirectoryChangesW` watcher (via `notify`) applies creates,
    deletes and renames within about 250 ms. It re-checks each path against the disk, so
    missed or duplicated events can't corrupt the index.
-8. **The UI stays out of the way.** The window stays alive while hidden, so summoning it is
+9. **The UI stays out of the way.** The window stays alive while hidden, so summoning it is
    just a show and focus. Results are capped at 100 rows. Previews load once arrow-key
    repeats settle (45 ms) and are cached.
 
-Measured on the development Mac (Apple M5, 10 cores) over a real home folder of **1.14 million**
-entries (`examples/bench.rs`):
-
-| | |
-|---|---|
-| Per keystroke while typing (`i`→`invoice`, `r`→`readme`…) | 0.4 – 6.5 ms |
-| Worst case, any query from scratch | ≤ 12 ms |
-| Load the index cache | 13 ms |
-| Full rescan (warm OS cache, in the app) | 5.2 s |
+Numbers for all of this are in [Benchmarks](#benchmarks).
 
 ### Accuracy and ranking
 
@@ -157,6 +291,15 @@ entries (`examples/bench.rs`):
   exact names. Switch to plain substring matching in Settings.
 - **Multi-word queries.** `finance inv` matches `inv` in the name and `finance` in any
   parent folder.
+- **Extension filter.** A word starting with a dot filters on the extension: `invoice .pdf`
+  shows only PDFs, `.doc` also finds `.docx`, `report .pdf .xlsx` finds either, and `.pdf`
+  alone lists every PDF. On its own a dot-word still finds dotfiles (`.git`, `.gitignore`).
+- **Duplicates.** Files with the same name (ignoring case) and the same size show as one
+  result with a "3 copies" badge; the count line says how many duplicate sets there are.
+  The selected result lists every location under it and in the preview pane;
+  double-click a location to open that copy (Ctrl+double-click shows it in its folder).
+  Copies are found among the best ~300 name matches, not across the whole disk, and
+  size + name is a heuristic: files are not hashed. Empty files are never treated as copies.
 - **Path queries.** `docs/rep` finds names matching `rep` inside folders whose path
   contains `docs`.
 - **Ranking.**
@@ -182,33 +325,26 @@ entries (`examples/bench.rs`):
 |---|---|
 | Settings (saved instantly) | `%APPDATA%\Seek\settings.toml` |
 | Open history | `%APPDATA%\Seek\history.json` |
-| Index caches | `%LOCALAPPDATA%\SeekIndex\index.bin`, `content.bin` |
+| Logo (a copy) | `%APPDATA%\Seek\custom-icon-….png` / `.ico` |
+| Index caches | `%LOCALAPPDATA%\SeekIndex\index.bin`, `content.bin`, `content.idx` (or the folder set in *Store index in*) |
+| Log (each run, max 4 MB) | `%LOCALAPPDATA%\SeekIndex\seek.log` |
 
 Settings mirrors the design:
 - **Hotkey:** recorder, presets, and **double-tap Ctrl** through a low-level keyboard hook.
 - **Behaviour:** fuzzy matching, rank by recent use, preview pane, clear on close, start with Windows.
 - **Index:** folders to index, skip list (type an entry and press ↵, × removes one),
-  hidden files, other drives, document contents, and **Re-index now**.
-- **Look:** theme dark / light / system, five accent colours, three densities.
+  **Store index in** (any folder; the index files are moved there, nothing is re-read),
+  hidden files, other drives, document contents, **Re-index now** (quick) and **Full rebuild**.
+- **Look:** theme dark / light / system, five accent colours or any colour (the ··· swatch;
+  it keeps your colour until *Reset*), three densities.
+- **Branding:** a logo (PNG or ICO) and company name, shown at the top of the launcher. The
+  logo is also the tray and window icon.
 
 Skip-list entries:
 - `node_modules` skips any file or folder with that name.
 - `bin/obj` skips either name.
 - `~/AppData/Local/Temp` skips that one folder.
 - `*.tmp` is a wildcard on names.
-
-## Layout
-
-```
-crates/seek-core   engine: index, search, walker, watcher, content index, apps, preview (43 tests)
-crates/seek-app    Tauri 2 shell: windows, global hotkey, tray, IPC; ui/ is plain HTML/CSS/JS
-design/            the original design, extracted from the bundle
-```
-
-Plain HTML in WebView2 (preinstalled on Windows 11) reproduces the design exactly, using the
-bundled Inter, JetBrains Mono and Space Grotesk fonts. All indexing and matching is in Rust;
-the webview only renders at most 100 rows. Opening `crates/seek-app/ui/index.html` in a
-browser shows the UI with the design's sample data.
 
 ## Known limits
 
@@ -217,3 +353,24 @@ browser shows the UI with the design's sample data.
   service would be the next step if first-run time on big drives matters.
 - **Network drives** are indexed when connected, but some network shares don't send
   change notifications. Those refresh on the next rescan (*Re-index now* in Settings or the tray).
+- **Case-only renames made in Explorer** (`report.pdf` → `Report.pdf`) keep the old
+  spelling in results until the next rescan; renames made in Seek (F2) show at once.
+- **File names that aren't valid Unicode** (rare, unpaired UTF-16 surrogates) are stored
+  approximately, so live updates can miss them until the next full scan.
+- **Duplicates** are matched by name and size, not by content.
+
+## Contributing
+
+Seek is open source and contributions are welcome: bug reports, fixes, new file formats,
+translations. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. In short:
+
+- Open an issue before a large change, so the idea can be agreed before you build it.
+- Every change comes in through a pull request. CI runs `cargo fmt --check`, clippy with
+  warnings as errors and all tests on Windows and Linux.
+- The maintainer reviews and merges every pull request; nothing lands without that review.
+- Report security problems privately, as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE). Bundled fonts and icons keep their own licenses, listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

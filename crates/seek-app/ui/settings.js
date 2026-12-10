@@ -46,22 +46,34 @@
   };
   const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 
-  async function save(patch) {
+  // Saves run one after another, in order: two quick toggles must not race, or the
+  // older reply could land last and undo the newer change.
+  let saveQueue = Promise.resolve();
+  let saveSeq = 0;
+  function save(patch, onError) {
     const next = structuredClone(st.settings);
     patch(next);
     st.settings = next; // optimistic, so the UI responds instantly
     render();
-    const seqAtRequest = autostartSeq;
-    try {
-      adopt(await invoke('set_settings', { settings: next }), seqAtRequest);
-      showSaved();
-      hint = null;
-    } catch (e) {
-      const seqAtRefresh = autostartSeq;
-      adopt(await invoke('get_state'), seqAtRefresh);
-      hint = String(e);
-    }
-    render();
+    const mine = ++saveSeq;
+    saveQueue = saveQueue.then(async () => {
+      const seqAtRequest = autostartSeq;
+      try {
+        const r = await invoke('set_settings', { settings: next });
+        // A newer change is queued: keep showing it instead of this older state.
+        if (mine === saveSeq) adopt(r, seqAtRequest);
+        showSaved();
+        hint = null;
+      } catch (e) {
+        const seqAtRefresh = autostartSeq;
+        const r = await invoke('get_state');
+        if (mine === saveSeq) adopt(r, seqAtRefresh);
+        if (onError) onError(String(e));
+        else hint = String(e);
+      }
+      render();
+    });
+    return saveQueue;
   }
 
   function toggle(id, label, sub, on, flip) {
@@ -164,7 +176,11 @@
         b.addEventListener('click', () => save((n) => (n.accent = hex)));
         return b;
       }),
+      customSwatch(s),
+      ...(s.custom_accent ? [resetCustomButton(s)] : []),
     );
+    renderBranding();
+    renderIndexPath();
     const light = s.theme === 'light' || (s.theme === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
     $('pv').classList.toggle('light', light);
     const rowH = DENSITIES.find((d) => d[0] === s.density)[2];
@@ -177,6 +193,116 @@
       }),
     );
   }
+
+  // Any colour (design: the "···" swatch). It keeps the last custom colour, filled in,
+  // while a preset is picked; Reset forgets it. Dragging previews live; the colour is
+  // saved when the picker closes.
+  function customSwatch(s) {
+    const custom = s.custom_accent;
+    const on = !!custom && s.accent.toLowerCase() === custom.toLowerCase();
+    const wrap = el('label', 'custom-swatch' + (custom ? ' set' : '') + (on ? ' on' : ''));
+    wrap.title = 'Custom colour';
+    wrap.style.background = custom || '#1b1a17';
+    wrap.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="19" cy="12" r="2"></circle></svg>';
+    const input = el('input');
+    input.type = 'color';
+    input.value = (custom || s.accent).toLowerCase();
+    input.setAttribute('aria-label', 'Custom accent colour');
+    input.addEventListener('input', () => document.documentElement.style.setProperty('--accent', input.value));
+    input.addEventListener('change', () => save((n) => (n.accent = n.custom_accent = input.value)));
+    // A click on an already-chosen custom colour selects it again before opening the picker.
+    input.addEventListener('click', () => {
+      if (custom && !on) save((n) => (n.accent = custom));
+    });
+    wrap.appendChild(input);
+    return wrap;
+  }
+  function resetCustomButton(s) {
+    const b = el('button', 'btn-reset', 'Reset');
+    b.type = 'button';
+    b.addEventListener('click', () =>
+      save((n) => {
+        if (n.accent.toLowerCase() === s.custom_accent.toLowerCase()) n.accent = SeekTheme.ACCENTS[0][1];
+        n.custom_accent = '';
+      }),
+    );
+    return b;
+  }
+
+  // Branding: logo (also the tray and window icon) and company name for the launcher header.
+  let iconShown = null;
+  async function renderBranding() {
+    const s = st.settings;
+    const name = $('brand-name');
+    if (document.activeElement !== name) name.value = s.brand_name || '';
+    const path = s.icon || '';
+    $('reset-icon').hidden = !path;
+    $('pick-icon').classList.toggle('set', !!path);
+    if (path === iconShown) return;
+    iconShown = path;
+    const data = path ? await invoke('icon_data').catch(() => null) : null;
+    if (iconShown !== path) return;
+    $('icon-img').hidden = !data;
+    $('icon-default').hidden = !!data;
+    if (data) $('icon-img').src = data;
+  }
+  $('brand-name').addEventListener('change', (e) => save((n) => (n.brand_name = e.target.value.trim())));
+  $('brand-name').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') e.target.blur();
+    if (e.key === 'Escape') {
+      e.stopPropagation(); // don't close Settings
+      e.target.value = st.settings.brand_name || '';
+      e.target.blur();
+    }
+  });
+
+  // Store index in: full path; Enter or leaving the field moves the index there.
+  function renderIndexPath() {
+    const f = $('index-path');
+    if (document.activeElement !== f) f.value = st.indexDir || '';
+    $('reset-index').hidden = !st.settings.index.dir;
+  }
+  function indexError(msg) {
+    $('index-hint').classList.add('error');
+    $('index-hint').firstChild.textContent = msg + ' ';
+    $('index-path').classList.add('bad');
+  }
+  function clearIndexError() {
+    $('index-hint').classList.remove('error');
+    $('index-hint').firstChild.textContent = 'Moving it moves the index files there; nothing is re-read. ';
+    $('index-path').classList.remove('bad');
+  }
+  function setIndexDir(dir) {
+    clearIndexError();
+    save((n) => (n.index.dir = dir === st.defaultIndexDir ? '' : dir), indexError);
+  }
+  $('index-path').addEventListener('change', (e) => {
+    const v = e.target.value.trim();
+    if (v && v !== st.indexDir) setIndexDir(v);
+  });
+  $('index-path').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') e.target.blur();
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      e.target.value = st.indexDir || '';
+      clearIndexError();
+      e.target.blur();
+    }
+  });
+  $('reset-index').addEventListener('click', () => setIndexDir(st.defaultIndexDir));
+  $('pick-icon').addEventListener('click', async () => {
+    $('icon-error').textContent = '';
+    try {
+      const p = await invoke('pick_icon');
+      if (p) save((n) => (n.icon = p));
+    } catch (e) {
+      $('icon-error').textContent = String(e);
+    }
+  });
+  $('reset-icon').addEventListener('click', (e) => {
+    e.preventDefault();
+    save((n) => (n.icon = ''));
+  });
 
   // Start at login lives in the OS start-up list, not in settings.toml.
   async function flipAutostart() {
@@ -237,8 +363,9 @@
     const parts = [fmt(s.indexed) + ' items', fmt(s.apps) + ' apps'];
     if (st.settings.index.contents) parts.push(fmt(s.content_docs) + ' documents' + (s.content_building ? ' (updating…)' : ''));
     parts.push(s.memory_mb + ' MB');
-    if (s.last_scan_ms) parts.push('full scan ' + (s.last_scan_ms / 1000).toFixed(1) + ' s');
+    if (s.last_scan_ms) parts.push((s.last_scan_quick ? 'quick re-index ' : 'full scan ') + (s.last_scan_ms / 1000).toFixed(1) + ' s');
     $('stats').textContent = parts.join(' · ');
+    $('full-reindex').classList.toggle('disabled', !!s.scanning);
   }
 
   // Hotkey recorder (same rules as the design).
@@ -255,6 +382,13 @@
   rec.addEventListener('keydown', (e) => {
     if (!recording) return;
     e.preventDefault();
+    // Escape cancels recording (and must not also close Settings).
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      recording = false;
+      render();
+      return;
+    }
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
     const c = [];
     if (e.ctrlKey) c.push('Ctrl');
@@ -274,14 +408,24 @@
   });
   $('reindex').addEventListener('click', () => {
     $('reindex').disabled = true;
-    invoke('rescan');
+    invoke('rescan', { full: false });
+  });
+  $('full-reindex').addEventListener('click', (e) => {
+    e.preventDefault();
+    if (st.status.scanning) return;
+    $('reindex').disabled = true;
+    invoke('rescan', { full: true });
+  });
+  $('open-index').addEventListener('click', (e) => {
+    e.preventDefault();
+    invoke('open_index_folder');
   });
   $('back').addEventListener('click', (e) => {
     e.preventDefault();
     invoke('close_settings');
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !recording && document.activeElement !== skipInput) invoke('close_settings');
+    if (e.key === 'Escape' && !recording && !['INPUT'].includes(document.activeElement?.tagName)) invoke('close_settings');
   });
 
   // Task Manager → Startup apps can change start-up while Settings is open.

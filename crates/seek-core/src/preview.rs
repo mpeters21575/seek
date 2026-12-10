@@ -146,14 +146,28 @@ fn file_preview(path: &str, ext: &str, len: u64) -> Preview {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum QuickLook {
     /// Nothing to show; the UI shows the badge text instead.
-    None { badge: String },
+    None {
+        badge: String,
+    },
     /// Whole text, up to [`QL_TEXT_BYTES`]. `mono` for code and plain text, not for prose from documents.
-    Text { text: String, truncated: bool, mono: bool },
+    Text {
+        text: String,
+        truncated: bool,
+        mono: bool,
+    },
     /// Rendered by the web view itself from the file: `image`, `pdf`, `video` or `audio`.
-    Media { media: &'static str },
-    Folder { children: Vec<QlChild>, total: usize },
+    Media {
+        media: &'static str,
+    },
+    Folder {
+        children: Vec<QlChild>,
+        total: usize,
+    },
     /// Word, Excel or PowerPoint with its structure (see [`crate::office`]).
-    Doc { blocks: Vec<crate::office::Block>, truncated: bool },
+    Doc {
+        blocks: Vec<crate::office::Block>,
+        truncated: bool,
+    },
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -295,7 +309,11 @@ fn text_preview(text: &str) -> Preview {
         out.push('\n');
     }
     let out = out.trim_end().to_string();
-    if out.trim().is_empty() { Preview::None } else { Preview::Text { text: out } }
+    if out.trim().is_empty() {
+        Preview::None
+    } else {
+        Preview::Text { text: out }
+    }
 }
 
 #[cfg(test)]

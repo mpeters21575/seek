@@ -5,6 +5,8 @@
 //! 2. character-bitmask subset test (1 AND + compare) – rejects most entries,
 //! 3. nucleo fuzzy score on the name only,
 //! 4. rare extras (ancestor terms, path terms) only for multi-word or `a/b` queries.
+//!
+//! A word like `.pdf` is an extension filter, not a name term (see [`ParsedQuery::exts`]).
 
 use crate::index::{Index, Meta, F_DELETED, F_HIDDEN, F_ROOT, NO_PARENT};
 use crate::types::{Kind, Scope};
@@ -22,28 +24,53 @@ pub struct Term {
 impl Term {
     pub fn new(text: &str, fuzzy: bool) -> Term {
         let kind = if fuzzy { AtomKind::Fuzzy } else { AtomKind::Substring };
-        Term {
-            lower: text.to_lowercase(),
-            atom: Atom::new(text, CaseMatching::Ignore, Normalization::Smart, kind, false),
-            mask: crate::index::query_mask(text),
-        }
+        Term { lower: text.to_lowercase(), atom: Atom::new(text, CaseMatching::Ignore, Normalization::Smart, kind, false), mask: crate::index::query_mask(text) }
     }
 }
 
-/// `invoice 2026` → two terms; `finance/inv` → path filter `finance` + term `inv`.
+/// `invoice 2026` → two terms; `finance/inv` → path filter `finance` + term `inv`;
+/// `report .pdf .docx` → term `report`, only files whose extension starts with pdf or docx.
 pub struct ParsedQuery {
     pub terms: Vec<Term>,
     /// Lowercase, `/`-separated fragments the folder path must contain.
     pub path_terms: Vec<String>,
+    /// Extension filters, lowercase, without the dot (`.pdf` → `pdf`). A file matches if its
+    /// extension starts with any of them (`.doc` also finds `.docx`). Alone, without other
+    /// words, they also match dotfiles and dot-folders by name (`.git` → `.gitignore`, `.git/`).
+    pub exts: Vec<String>,
+    /// Bitmask of each extension filter, for the prefilter.
+    ext_masks: Vec<u64>,
     pub fuzzy: bool,
 }
+
+/// `.pdf`, `.tar`, `.7z`: a dot followed by 1–10 letters or digits.
+fn ext_token(tok: &str) -> Option<String> {
+    let e = tok.strip_prefix('.')?;
+    (!e.is_empty() && e.len() <= 10 && e.chars().all(|c| c.is_ascii_alphanumeric())).then(|| e.to_ascii_lowercase())
+}
+
+/// Extension of a name, without the dot ("" for none; a leading dot is not an extension).
+pub fn ext_of(name: &str) -> &str {
+    match name.rfind('.') {
+        Some(i) if i > 0 => &name[i + 1..],
+        _ => "",
+    }
+}
+
+/// Bonus when the extension matches a filter exactly (`.doc` ranks report.doc above report.docx).
+const EXT_EXACT: i32 = 10;
 
 impl ParsedQuery {
     pub fn parse(q: &str, fuzzy: bool) -> ParsedQuery {
         let mut terms = Vec::new();
         let mut path_terms = Vec::new();
+        let mut exts: Vec<String> = Vec::new();
         for tok in q.split_whitespace() {
-            if tok.contains(['/', '\\']) {
+            if let Some(e) = ext_token(tok) {
+                if !exts.contains(&e) {
+                    exts.push(e);
+                }
+            } else if tok.contains(['/', '\\']) {
                 let norm = tok.replace('\\', "/").to_lowercase();
                 let (dir, last) = norm.rsplit_once('/').unwrap_or(("", norm.as_str()));
                 let dir = dir.trim_matches('/');
@@ -57,27 +84,66 @@ impl ParsedQuery {
                 terms.push(Term::new(tok, fuzzy));
             }
         }
-        ParsedQuery { terms, path_terms, fuzzy }
+        let ext_masks = exts.iter().map(|e| crate::index::query_mask(e)).collect();
+        ParsedQuery { terms, path_terms, exts, ext_masks, fuzzy }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.terms.is_empty() && self.path_terms.is_empty()
+        self.terms.is_empty() && self.path_terms.is_empty() && self.exts.is_empty()
+    }
+
+    /// Passes the extension filters? `is_file`: folders and apps have no extension to match.
+    /// Returns the bonus to add (exact extension), or `None` if filtered out.
+    pub fn ext_filter(&self, name: &str, is_file: bool) -> Option<i32> {
+        if self.exts.is_empty() {
+            return Some(0);
+        }
+        if is_file {
+            let ext = ext_of(name);
+            if let Some(e) = self.exts.iter().find(|e| starts_with_ci(ext, e)) {
+                return Some(if ext.len() == e.len() { EXT_EXACT } else { 0 });
+            }
+        }
+        // Only extension words: `.git` should still find `.gitignore` and the `.git` folder.
+        let dotfile = self.terms.is_empty() && self.path_terms.is_empty() && name.starts_with('.') && self.exts.iter().any(|e| starts_with_ci(&name[1..], e));
+        dotfile.then_some(0)
+    }
+
+    /// Cheap reject before `ext_filter`: the name lacks a character of every extension filter.
+    #[inline]
+    #[allow(clippy::manual_contains)] // a subset test per filter, not equality
+    fn ext_mask_ok(&self, mask: u64) -> bool {
+        self.ext_masks.is_empty() || self.ext_masks.iter().any(|&m| mask & m == m)
     }
 
     /// Can results for `self` be computed by filtering the results of `prev`?
     /// True when only the last term grew (`inv` → `invo`): every match of the
     /// longer term is also a match of the shorter one.
+    /// An extension filter that grows (`.pd` → `.pdf`) also narrows, as long as the set of
+    /// filters keeps its size (a second filter widens the OR) and terms are unchanged.
     pub fn refines(&self, prev: &ParsedQuery) -> bool {
-        if self.fuzzy != prev.fuzzy || self.path_terms != prev.path_terms || self.terms.len() != prev.terms.len() || self.terms.is_empty() {
+        if self.fuzzy != prev.fuzzy || self.path_terms != prev.path_terms || self.terms.len() != prev.terms.len() || self.exts.len() != prev.exts.len() {
             return false;
         }
+        // Dotfile matching only applies without terms; switching between the two is not a refinement.
+        if self.terms.is_empty() != prev.terms.is_empty() || (self.terms.is_empty() && self.exts.is_empty()) {
+            return false;
+        }
+        let exts_ok = self.exts.iter().zip(&prev.exts).all(|(a, b)| a.starts_with(b.as_str()));
+        if self.terms.is_empty() {
+            return exts_ok;
+        }
         let n = self.terms.len();
-        self.terms[..n - 1].iter().zip(&prev.terms[..n - 1]).all(|(a, b)| a.lower == b.lower) && self.terms[n - 1].lower.starts_with(&prev.terms[n - 1].lower)
+        let terms_ok = self.terms[..n - 1].iter().zip(&prev.terms[..n - 1]).all(|(a, b)| a.lower == b.lower) && self.terms[n - 1].lower.starts_with(&prev.terms[n - 1].lower);
+        // Only one of the two may have changed: the last word typed.
+        terms_ok && exts_ok && (self.exts == prev.exts || self.terms.iter().zip(&prev.terms).all(|(a, b)| a.lower == b.lower))
     }
 
     pub fn key(&self) -> String {
         let mut k: Vec<&str> = self.terms.iter().map(|t| t.lower.as_str()).collect();
         k.extend(self.path_terms.iter().map(|s| s.as_str()));
+        let exts: Vec<String> = self.exts.iter().map(|e| format!(".{e}")).collect();
+        k.extend(exts.iter().map(|s| s.as_str()));
         k.join("\u{1f}")
     }
 }
@@ -213,8 +279,11 @@ impl Index {
         if !q.terms.is_empty() && !q.terms.iter().any(|t| mask & t.mask == t.mask) {
             return None;
         }
+        if !q.ext_mask_ok(mask) {
+            return None;
+        }
         let name = self.name(id);
-        let mut total = 0i32;
+        let mut total = q.ext_filter(name, meta.kind == Kind::File as u8)?;
         let mut on_name = 0;
         {
             let hay = Utf32Str::new(name, buf);
@@ -341,17 +410,19 @@ pub fn highlight_name(name: &str, q: &ParsedQuery, m: &mut Matcher) -> Vec<u32> 
 }
 
 /// Score a name that is not in the index (apps, history) the same way.
-pub fn score_name(name: &str, q: &ParsedQuery, m: &mut Matcher) -> Option<i32> {
+/// `is_file`: see [`ParsedQuery::ext_filter`].
+pub fn score_name(name: &str, q: &ParsedQuery, is_file: bool, m: &mut Matcher) -> Option<i32> {
     if q.terms.is_empty() {
         return None;
     }
+    let ext_bonus = q.ext_filter(name, is_file)?;
     let mut buf = Vec::new();
     let hay = Utf32Str::new(name, &mut buf);
     let mut total = 0i32;
     for t in &q.terms {
         total += t.atom.score(hay, m)? as i32;
     }
-    Some(total + name_bonus(name, q))
+    Some(total + name_bonus(name, q) + ext_bonus)
 }
 
 fn keep_best(v: &mut Vec<(i32, u32)>, k: usize, idx: &Index) {
@@ -420,6 +491,42 @@ mod tests {
         assert!(!names.contains(&"Spotlight notes.txt".to_string()));
         // Exact/prefix matches beat mid-word ones.
         assert_ne!(names[0], "Invisible files guide.pdf".to_string());
+    }
+
+    #[test]
+    fn extension_filter() {
+        let mut idx = idx();
+        let r = idx.roots[0];
+        idx.push("Invoice-2026-12.docx", r, Kind::File, 0, false, false);
+        idx.push("Invoice old.doc", r, Kind::File, 0, false, false);
+        idx.push(".gitignore", r, Kind::File, 0, true, false);
+        idx.push(".git", r, Kind::Folder, 0, true, false);
+        idx.push("notes.pdf", r, Kind::Folder, 0, false, false); // a folder, not a PDF
+        idx.finish();
+        let sorted = |q: &str| {
+            let mut v = run(&idx, q, Scope::All, true);
+            v.sort();
+            v
+        };
+        // Words plus an extension: only those files.
+        assert_eq!(sorted("inv .pdf"), vec!["Invisible files guide.pdf", "Invoice-2026-11.pdf"]);
+        // Upper case, and a prefix: `.DOC` finds .doc and .docx, exact first.
+        assert_eq!(run(&idx, "invoice .DOC", Scope::All, true), vec!["Invoice old.doc", "Invoice-2026-12.docx"]);
+        // Several extensions: either one.
+        assert_eq!(sorted("inv .md .xlsx"), vec!["Inventory.xlsx", "invite-list.md"]);
+        // Only an extension: every such file, no folders named like it.
+        assert_eq!(sorted(".pdf"), vec!["Invisible files guide.pdf", "Invoice-2026-11.pdf"]);
+        // Only a dot-word: dotfiles and dot-folders still show up by name.
+        assert_eq!(sorted(".git"), vec![".git", ".gitignore"]);
+        // A dot inside a word is still a name search.
+        assert!(run(&idx, "list.md", Scope::All, true).contains(&"invite-list.md".to_string()));
+        // Typing the extension on narrows incrementally; adding a second one does not.
+        let p = |q: &str| ParsedQuery::parse(q, true);
+        assert!(p("inv .pdf").refines(&p("inv .pd")));
+        assert!(p(".pdf").refines(&p(".p")));
+        assert!(!p("inv .pdf .md").refines(&p("inv .pdf")));
+        assert!(!p("inv .pdf").refines(&p("inv")));
+        assert!(!p("invo .pdf").refines(&p("inv .pd")));
     }
 
     #[test]

@@ -27,8 +27,8 @@ mod imp {
     use std::io;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
-        REG_BINARY, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
+        RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_BINARY, REG_DWORD, REG_OPTION_NON_VOLATILE,
+        REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ,
     };
 
     const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -43,7 +43,11 @@ mod imp {
     }
 
     fn check(code: WIN32_ERROR) -> io::Result<()> {
-        if code == ERROR_SUCCESS { Ok(()) } else { Err(io::Error::from_raw_os_error(code as i32)) }
+        if code == ERROR_SUCCESS {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(code as i32))
+        }
     }
 
     fn read(subkey: &str, name: &str, flags: u32) -> Option<Vec<u8>> {
@@ -79,7 +83,11 @@ mod imp {
         let (k, n) = (wide(subkey), wide(name));
         // SAFETY: valid NUL-terminated strings.
         let code = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, k.as_ptr(), n.as_ptr()) };
-        if code == ERROR_FILE_NOT_FOUND { Ok(()) } else { check(code) }
+        if code == ERROR_FILE_NOT_FOUND {
+            Ok(())
+        } else {
+            check(code)
+        }
     }
 
     pub fn is_enabled() -> bool {
@@ -197,7 +205,11 @@ mod tests {
     fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         let mut out = Vec::new();
         for e in std::fs::read_dir(dir).unwrap().flatten() {
-            if e.path().is_dir() { out.extend(walk(&e.path())) } else { out.push(e.path()) }
+            if e.path().is_dir() {
+                out.extend(walk(&e.path()))
+            } else {
+                out.push(e.path())
+            }
         }
         out
     }

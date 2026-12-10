@@ -13,11 +13,97 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const TEXT_EXTS: &[&str] = &[
-    "txt", "md", "markdown", "rst", "log", "csv", "tsv", "json", "jsonc", "toml", "yaml", "yml", "ini", "cfg", "conf", "xml", "html", "htm",
-    "css", "scss", "less", "js", "jsx", "ts", "tsx", "mjs", "cjs", "vue", "svelte", "rs", "cs", "fs", "vb", "java", "kt", "kts", "scala", "go",
-    "py", "rb", "php", "pl", "lua", "r", "swift", "m", "mm", "c", "h", "cc", "cpp", "hpp", "hh", "cxx", "sql", "sh", "bash", "zsh", "ps1",
-    "psm1", "bat", "cmd", "gradle", "cmake", "tex", "proto", "graphql", "razor", "cshtml", "xaml", "csproj", "sln", "props", "targets", "dart",
-    "zig", "ex", "exs", "erl", "hs", "ml", "clj", "srt", "vtt", "org", "adoc", "env", "gitignore", "dockerfile", "makefile", "frd",
+    "txt",
+    "md",
+    "markdown",
+    "rst",
+    "log",
+    "csv",
+    "tsv",
+    "json",
+    "jsonc",
+    "toml",
+    "yaml",
+    "yml",
+    "ini",
+    "cfg",
+    "conf",
+    "xml",
+    "html",
+    "htm",
+    "css",
+    "scss",
+    "less",
+    "js",
+    "jsx",
+    "ts",
+    "tsx",
+    "mjs",
+    "cjs",
+    "vue",
+    "svelte",
+    "rs",
+    "cs",
+    "fs",
+    "vb",
+    "java",
+    "kt",
+    "kts",
+    "scala",
+    "go",
+    "py",
+    "rb",
+    "php",
+    "pl",
+    "lua",
+    "r",
+    "swift",
+    "m",
+    "mm",
+    "c",
+    "h",
+    "cc",
+    "cpp",
+    "hpp",
+    "hh",
+    "cxx",
+    "sql",
+    "sh",
+    "bash",
+    "zsh",
+    "ps1",
+    "psm1",
+    "bat",
+    "cmd",
+    "gradle",
+    "cmake",
+    "tex",
+    "proto",
+    "graphql",
+    "razor",
+    "cshtml",
+    "xaml",
+    "csproj",
+    "sln",
+    "props",
+    "targets",
+    "dart",
+    "zig",
+    "ex",
+    "exs",
+    "erl",
+    "hs",
+    "ml",
+    "clj",
+    "srt",
+    "vtt",
+    "org",
+    "adoc",
+    "env",
+    "gitignore",
+    "dockerfile",
+    "makefile",
+    "frd",
 ];
 const DOC_EXTS: &[&str] = &["pdf", "docx", "pptx", "xlsx", "odt"];
 
@@ -59,10 +145,14 @@ pub fn decode_text(bytes: &[u8], partial: bool) -> Option<String> {
 
 fn cp1252(b: u8) -> char {
     const HI: [char; 32] = [
-        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜',
-        '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
+        '\u{9d}', 'ž', 'Ÿ',
     ];
-    if (0x80..0xA0).contains(&b) { HI[(b - 0x80) as usize] } else { b as char }
+    if (0x80..0xA0).contains(&b) {
+        HI[(b - 0x80) as usize]
+    } else {
+        b as char
+    }
 }
 
 thread_local! {
@@ -86,7 +176,109 @@ fn guarded_pdf<T>(parse: impl FnOnce() -> Option<T>) -> Option<T> {
 }
 
 fn parse_pdf(bytes: &[u8]) -> Option<String> {
+    if !pdf_is_safe(bytes) {
+        return None;
+    }
     guarded_pdf(|| pdf_extract::extract_text_from_mem(bytes).ok())
+}
+
+/// Deepest `[`/`<<` nesting the PDF parser is allowed to see. lopdf recurses once
+/// per level with no limit of its own, and a stack overflow aborts the process.
+const PDF_MAX_NESTING: u32 = 128;
+/// lopdf inflates streams with no size limit; a 3 MB file can expand to gigabytes,
+/// and a failed allocation also aborts the process.
+const PDF_MAX_STREAM: u64 = 48 * 1024 * 1024;
+const PDF_MAX_INFLATED: u64 = 160 * 1024 * 1024;
+
+/// Cheap pre-scan for the two ways a PDF can kill the process inside lopdf:
+/// absurd nesting and decompression bombs. Strings, comments and stream bodies are
+/// skipped so brackets inside them don't count.
+pub(crate) fn pdf_is_safe(b: &[u8]) -> bool {
+    let (mut i, mut depth, mut inflated) = (0usize, 0u32, 0u64);
+    while i < b.len() {
+        match b[i] {
+            b'%' => {
+                while i < b.len() && b[i] != b'\n' && b[i] != b'\r' {
+                    i += 1;
+                }
+            }
+            b'(' => {
+                let mut level = 0u32;
+                while i < b.len() {
+                    match b[i] {
+                        b'\\' => i += 1,
+                        b'(' => level += 1,
+                        b')' => {
+                            level -= 1;
+                            if level == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            b'[' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            b'<' if b.get(i + 1) == Some(&b'<') => {
+                depth += 1;
+                i += 1;
+            }
+            b'>' if b.get(i + 1) == Some(&b'>') => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'<' => {
+                while i < b.len() && b[i] != b'>' {
+                    i += 1;
+                }
+            }
+            b's' if b[i..].starts_with(b"stream") && !b[..i].ends_with(b"end") => {
+                let mut start = i + 6;
+                if b.get(start) == Some(&b'\r') {
+                    start += 1;
+                }
+                if b.get(start) == Some(&b'\n') {
+                    start += 1;
+                }
+                let end = find(&b[start..], b"endstream").map_or(b.len(), |e| start + e);
+                let dict = &b[i.saturating_sub(1024)..i];
+                if find(dict, b"FlateDecode").is_some() {
+                    let n = inflated_len(&b[start..end], PDF_MAX_STREAM + 1);
+                    inflated += n;
+                    if n > PDF_MAX_STREAM || inflated > PDF_MAX_INFLATED {
+                        return false;
+                    }
+                }
+                i = end + 9;
+                continue;
+            }
+            _ => {}
+        }
+        if depth > PDF_MAX_NESTING {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Bytes a zlib stream inflates to, counting no further than `cap`.
+fn inflated_len(data: &[u8], cap: u64) -> u64 {
+    let mut z = flate2::read::ZlibDecoder::new(data).take(cap);
+    std::io::copy(&mut z, &mut std::io::sink()).unwrap_or(0)
+}
+
+/// Read at most `max` bytes (a file can grow between the size check and the read).
+pub(crate) fn read_capped(path: &Path, max: u64) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    std::fs::File::open(path).ok()?.take(max).read_to_end(&mut out).ok()?;
+    Some(out)
 }
 
 /// Text of the first `pages` pages only: for the preview pane, which shows a few
@@ -95,7 +287,10 @@ pub fn pdf_first_pages(path: &Path, pages: u32) -> Option<String> {
     if std::fs::metadata(path).ok()?.len() > MAX_DOC_BYTES {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = read_capped(path, MAX_DOC_BYTES)?;
+    if !pdf_is_safe(&bytes) {
+        return None;
+    }
     guarded_pdf(|| {
         let mut doc = lopdf::Document::load_mem(&bytes).ok()?;
         if doc.is_encrypted() && doc.decrypt("").is_err() {
@@ -119,14 +314,12 @@ pub fn pdf_first_pages(path: &Path, pages: u32) -> Option<String> {
 pub fn extract(path: &Path, ext_lower: &str) -> Option<String> {
     let len = std::fs::metadata(path).ok()?.len();
     match ext_lower {
-        "pdf" if len <= MAX_DOC_BYTES => {
-            parse_pdf(&std::fs::read(path).ok()?)
-        }
+        "pdf" if len <= MAX_DOC_BYTES => parse_pdf(&read_capped(path, MAX_DOC_BYTES)?),
         "docx" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "word/document.xml"),
         "pptx" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")),
         "xlsx" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "xl/sharedStrings.xml"),
         "odt" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "content.xml"),
-        e if TEXT_EXTS.contains(&e) && len <= MAX_TEXT_BYTES => decode_text(&std::fs::read(path).ok()?, false),
+        e if TEXT_EXTS.contains(&e) && len <= MAX_TEXT_BYTES => decode_text(&read_capped(path, MAX_TEXT_BYTES)?, false),
         _ => None,
     }
 }
@@ -136,10 +329,20 @@ fn zip_xml(path: &Path, want: impl Fn(&str) -> bool) -> Option<String> {
     let mut out = String::new();
     let mut names: Vec<String> = z.file_names().filter(|n| want(n)).map(str::to_string).collect();
     names.sort_by_key(|n| (n.len(), n.clone())); // slide2 before slide10
+                                                 // One budget for the whole document, not per part.
+    let mut budget: u64 = 24 * 1024 * 1024;
+    let mut raw = Vec::new();
     for n in names {
-        let mut xml = String::new();
-        z.by_name(&n).ok()?.take(64 * 1024 * 1024).read_to_string(&mut xml).ok()?;
-        xml_text(&xml, &mut out);
+        if budget == 0 {
+            break;
+        }
+        raw.clear();
+        let Ok(part) = z.by_name(&n) else { continue };
+        if part.take(budget).read_to_end(&mut raw).is_err() {
+            continue;
+        }
+        budget -= raw.len() as u64;
+        xml_text(&String::from_utf8_lossy(&raw), &mut out);
         out.push('\n');
     }
     Some(out)
@@ -169,7 +372,8 @@ pub(crate) fn decode_entities(s: &str, out: &mut String) {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         let after = &rest[amp..];
-        let semi = after.find(';').filter(|&i| i <= 10);
+        // Look only a few bytes ahead: searching the whole rest for ';' is quadratic.
+        let semi = after.as_bytes()[..after.len().min(12)].iter().position(|&c| c == b';').filter(|&i| i <= 10);
         let decoded = semi.and_then(|i| match &after[1..i] {
             "amp" => Some('&'),
             "lt" => Some('<'),
@@ -310,55 +514,91 @@ impl ContentIndex {
             }
         }
         let mut v = acc.unwrap_or_default();
+        v.retain(|&d| (d as usize) < self.docs.len()); // a damaged index file must not index past the end
         let total = v.len();
         v.truncate(limit);
         (total, v)
     }
 
+    /// Build from string tokens (tests and small inputs).
     pub fn build(docs: Vec<(Doc, Vec<String>)>) -> ContentIndex {
-        let mut ids: FxHashMap<String, u32> = FxHashMap::default();
-        let mut words: Vec<String> = Vec::new();
-        let mut pairs: Vec<(u32, u32)> = Vec::new();
+        let mut words = Interner::default();
+        let docs = docs.into_iter().map(|(d, toks)| (d, toks.iter().map(|t| words.id(t)).collect())).collect();
+        Self::build_ids(words, docs)
+    }
+
+    /// Build from interned word ids. Each document's ids must be unique. Memory
+    /// during the build: 4 bytes per word-in-document on top of the inputs (a
+    /// counting sort, no (word, doc) pair list).
+    fn build_ids(words: Interner, docs: Vec<(Doc, Vec<u32>)>) -> ContentIndex {
+        let words = words.words;
+        let mut count = vec![0u32; words.len()];
+        for (_, toks) in &docs {
+            for &t in toks {
+                count[t as usize] += 1;
+            }
+        }
+        // Sorted dictionary: prefixes are contiguous.
+        let mut order: Vec<u32> = (0..words.len() as u32).filter(|&w| count[w as usize] > 0).collect();
+        order.par_sort_unstable_by(|&a, &b| words[a as usize].cmp(&words[b as usize]));
+        let mut rank = vec![u32::MAX; words.len()];
+        let mut start = Vec::with_capacity(order.len() + 1);
+        let mut at = 0usize;
+        for (r, &w) in order.iter().enumerate() {
+            rank[w as usize] = r as u32;
+            start.push(at);
+            at += count[w as usize] as usize;
+        }
+        start.push(at);
+        drop(count);
+        // Documents are visited in order, so every posting list comes out sorted.
+        let mut flat = vec![0u32; at];
+        let mut cursor = start.clone();
         let mut out_docs = Vec::with_capacity(docs.len());
-        for (di, (doc, toks)) in docs.into_iter().enumerate() {
+        for (di, (doc, toks)) in docs.into_iter().filter(|(_, t)| !t.is_empty()).enumerate() {
             for t in toks {
-                let next = words.len() as u32;
-                let id = *ids.entry(t).or_insert_with_key(|k| {
-                    words.push(k.clone());
-                    next
-                });
-                pairs.push((id, di as u32));
+                let r = rank[t as usize] as usize;
+                flat[cursor[r]] = di as u32;
+                cursor[r] += 1;
             }
             out_docs.push(doc);
         }
-        drop(ids);
-        // Sort the dictionary so prefixes are contiguous, and remap word ids.
-        let mut order: Vec<u32> = (0..words.len() as u32).collect();
-        order.sort_unstable_by(|&a, &b| words[a as usize].cmp(&words[b as usize]));
-        let mut rank = vec![0u32; words.len()];
-        for (r, &w) in order.iter().enumerate() {
-            rank[w as usize] = r as u32;
-        }
-        for p in &mut pairs {
-            p.0 = rank[p.0 as usize];
-        }
-        pairs.par_sort_unstable();
-        let dict: Vec<Box<str>> = order.iter().map(|&w| std::mem::take(&mut words[w as usize]).into_boxed_str()).collect();
-        let mut offs = Vec::with_capacity(dict.len() + 1);
-        let mut post = Vec::with_capacity(pairs.len() * 2);
-        let mut i = 0;
-        for tid in 0..dict.len() as u32 {
+        drop(cursor);
+        let mut offs = Vec::with_capacity(order.len() + 1);
+        let mut post = Vec::with_capacity(at + at / 2);
+        for r in 0..order.len() {
             offs.push(post.len() as u32);
             let mut prev = 0u32;
-            while i < pairs.len() && pairs[i].0 == tid {
-                put_varint(&mut post, (pairs[i].1 - prev) as u64);
-                prev = pairs[i].1;
-                i += 1;
+            for &d in &flat[start[r]..start[r + 1]] {
+                put_varint(&mut post, (d - prev) as u64);
+                prev = d;
             }
         }
         offs.push(post.len() as u32);
         post.shrink_to_fit();
+        let mut words = words;
+        let dict: Vec<Box<str>> = order.iter().map(|&w| std::mem::take(&mut words[w as usize])).collect();
         ContentIndex { dict, offs, post, docs: out_docs }
+    }
+}
+
+/// Words stored once; documents refer to them by id.
+#[derive(Default)]
+struct Interner {
+    map: FxHashMap<Box<str>, u32>,
+    words: Vec<Box<str>>,
+}
+
+impl Interner {
+    fn id(&mut self, w: &str) -> u32 {
+        if let Some(&id) = self.map.get(w) {
+            return id;
+        }
+        let id = self.words.len() as u32;
+        let b: Box<str> = w.into();
+        self.words.push(b.clone());
+        self.map.insert(b, id);
+        id
     }
 }
 
@@ -378,11 +618,103 @@ fn intersect(a: &[u32], b: &[u32]) -> Vec<u32> {
     out
 }
 
+const INDEX_MAGIC: &[u8; 8] = b"SEEKCIX\0";
+const INDEX_VERSION: u32 = 1;
+
+impl ContentIndex {
+    /// Write the finished index (what search needs, nothing else), for the
+    /// separate document-reading process to hand over to the app.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let tmp = path.with_extension("idx.tmp");
+        let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
+        let mut head = Vec::new();
+        head.extend_from_slice(INDEX_MAGIC);
+        head.extend_from_slice(&INDEX_VERSION.to_le_bytes());
+        put_varint(&mut head, self.dict.len() as u64);
+        f.write_all(&head)?;
+        let mut buf = Vec::with_capacity(1 << 16);
+        for w in &self.dict {
+            put_str(&mut buf, w);
+            if buf.len() > 1 << 15 {
+                f.write_all(&buf)?;
+                buf.clear();
+            }
+        }
+        for &o in &self.offs {
+            put_varint(&mut buf, o as u64);
+            if buf.len() > 1 << 15 {
+                f.write_all(&buf)?;
+                buf.clear();
+            }
+        }
+        put_varint(&mut buf, self.post.len() as u64);
+        f.write_all(&buf)?;
+        buf.clear();
+        f.write_all(&self.post)?;
+        put_varint(&mut buf, self.docs.len() as u64);
+        for d in &self.docs {
+            put_str(&mut buf, &d.path);
+            buf.extend_from_slice(&d.mtime.to_le_bytes());
+            if buf.len() > 1 << 15 {
+                f.write_all(&buf)?;
+                buf.clear();
+            }
+        }
+        f.write_all(&buf)?;
+        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        std::fs::rename(&tmp, path)
+    }
+
+    /// Read what [`save`](Self::save) wrote; `None` if missing or damaged. Every
+    /// count is checked against the file size and every posting range against
+    /// the postings, so a damaged file can't cause a panic later.
+    pub fn load(path: &Path) -> Option<ContentIndex> {
+        let data = std::fs::read(path).ok()?;
+        let mut r = Reader { d: &data, p: 0 };
+        if r.take(8)? != INDEX_MAGIC || r.u32()? != INDEX_VERSION {
+            return None;
+        }
+        let nwords = r.varint()? as usize;
+        if nwords > data.len() {
+            return None;
+        }
+        let mut dict = Vec::with_capacity(nwords);
+        for _ in 0..nwords {
+            dict.push(Box::<str>::from(r.str()?));
+        }
+        let mut offs = Vec::with_capacity(nwords + 1);
+        for _ in 0..=nwords {
+            offs.push(u32::try_from(r.varint()?).ok()?);
+        }
+        let npost = r.varint()? as usize;
+        let post = r.take(npost)?.to_vec();
+        if offs.windows(2).any(|w| w[0] > w[1]) || offs.last().is_some_and(|&l| l as usize > post.len()) {
+            return None;
+        }
+        let ndocs = r.varint()? as usize;
+        if ndocs > data.len() {
+            return None;
+        }
+        let mut docs = Vec::with_capacity(ndocs);
+        for _ in 0..ndocs {
+            let path = r.str()?.to_string();
+            let mtime = r.i64()?;
+            docs.push(Doc { path, mtime });
+        }
+        Some(ContentIndex { dict, offs, post, docs })
+    }
+}
+
 const CACHE_MAGIC: &[u8; 8] = b"SEEKTXT\0";
 /// 2: documents were cut at 3,000 words in version 1, so re-read them whole.
 const CACHE_VERSION: u32 = 2;
 
-type Cached = FxHashMap<String, (i64, Vec<String>)>;
+/// The previous run's words, by path: (modified time, ids into `words`).
+#[derive(Default)]
+struct Cached {
+    words: Vec<Box<str>>,
+    docs: FxHashMap<String, (i64, Vec<u32>)>,
+}
 
 fn load_cache(path: &Path) -> Cached {
     let Ok(data) = std::fs::read(path) else { return Cached::default() };
@@ -391,109 +723,168 @@ fn load_cache(path: &Path) -> Cached {
         if r.take(8)? != CACHE_MAGIC || r.u32()? != CACHE_VERSION {
             return None;
         }
+        // Counts come from the file: never reserve more than its size allows.
         let nwords = r.varint()? as usize;
-        let mut words = Vec::with_capacity(nwords.min(1 << 24));
+        let mut words = Vec::with_capacity(nwords.min(data.len() / 2));
         for _ in 0..nwords {
-            words.push(r.str()?.to_string());
+            words.push(Box::<str>::from(r.str()?));
         }
         let ndocs = r.varint()? as usize;
-        let mut out = Cached::default();
+        let mut docs = FxHashMap::default();
+        docs.reserve(ndocs.min(data.len() / 10).min(MAX_DOCS));
         for _ in 0..ndocs {
             let path = r.str()?.to_string();
             let mtime = r.i64()?;
             let n = r.varint()? as usize;
-            let mut toks = Vec::with_capacity(n.min(MAX_TOKENS_PER_DOC));
+            let mut toks = Vec::with_capacity(n.min(MAX_TOKENS_PER_DOC).min(data.len()));
             for _ in 0..n {
-                toks.push(words.get(r.varint()? as usize)?.clone());
+                let id = r.varint()?;
+                if id >= words.len() as u64 {
+                    return None;
+                }
+                toks.push(id as u32);
             }
-            out.insert(path, (mtime, toks));
+            docs.insert(path, (mtime, toks));
         }
-        Some(out)
+        Some(Cached { words, docs })
     };
     parse().unwrap_or_default()
 }
 
-fn save_cache(path: &Path, docs: &[(Doc, Vec<String>)]) -> std::io::Result<()> {
-    let mut ids: FxHashMap<&str, u32> = FxHashMap::default();
-    let mut words: Vec<&str> = Vec::new();
-    for (_, toks) in docs {
-        for t in toks {
-            ids.entry(t.as_str()).or_insert_with(|| {
-                words.push(t.as_str());
-                (words.len() - 1) as u32
-            });
-        }
-    }
-    let mut out = Vec::with_capacity(1 << 20);
-    out.extend_from_slice(CACHE_MAGIC);
-    out.extend_from_slice(&CACHE_VERSION.to_le_bytes());
-    put_varint(&mut out, words.len() as u64);
-    for w in &words {
-        put_str(&mut out, w);
-    }
-    put_varint(&mut out, docs.len() as u64);
-    for (d, toks) in docs {
-        put_str(&mut out, &d.path);
-        out.extend_from_slice(&d.mtime.to_le_bytes());
-        put_varint(&mut out, toks.len() as u64);
-        for t in toks {
-            put_varint(&mut out, ids[t.as_str()] as u64);
-        }
-    }
+fn save_cache(path: &Path, words: &[Box<str>], docs: &[(Doc, Vec<u32>)]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("bin.tmp");
-    std::fs::File::create(&tmp)?.write_all(&out)?;
+    let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
+    let mut buf = Vec::with_capacity(1 << 16);
+    buf.extend_from_slice(CACHE_MAGIC);
+    buf.extend_from_slice(&CACHE_VERSION.to_le_bytes());
+    put_varint(&mut buf, words.len() as u64);
+    for w in words {
+        put_str(&mut buf, w);
+        if buf.len() > 1 << 15 {
+            f.write_all(&buf)?;
+            buf.clear();
+        }
+    }
+    put_varint(&mut buf, docs.len() as u64);
+    for (d, toks) in docs {
+        put_str(&mut buf, &d.path);
+        buf.extend_from_slice(&d.mtime.to_le_bytes());
+        put_varint(&mut buf, toks.len() as u64);
+        for &t in toks {
+            put_varint(&mut buf, t as u64);
+        }
+        if buf.len() > 1 << 15 {
+            f.write_all(&buf)?;
+            buf.clear();
+        }
+    }
+    f.write_all(&buf)?;
+    f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     std::fs::rename(&tmp, path)
+}
+
+/// Document list handed to the worker process: one `mtime<TAB>path` per line.
+pub fn write_doc_list(files: &[Doc], path: &Path) -> std::io::Result<()> {
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+    for d in files {
+        writeln!(f, "{}\t{}", d.mtime, d.path)?;
+    }
+    f.into_inner().map_err(|e| e.into_error())?.sync_all()
+}
+
+pub fn read_doc_list(path: &Path) -> Option<Vec<Doc>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(text.lines().filter_map(|l| l.split_once('\t')).filter_map(|(m, p)| Some(Doc { path: p.to_string(), mtime: m.parse().ok()? })).collect())
+}
+
+/// Body of the separate document-reading process: read the list, extract text
+/// (reusing `cache`), write the finished index to `out` and exit. All the memory
+/// used while reading documents is returned to the OS when the process ends, and
+/// a document that crashes the parser can't take the app down with it.
+pub fn run_worker(list: &Path, cache: &Path, out: &Path) -> bool {
+    let Some(files) = read_doc_list(list) else { return false };
+    let (cancel, progress) = (AtomicBool::new(false), AtomicUsize::new(0));
+    match build_index(files, cache, &cancel, &progress) {
+        Some(ci) => ci.save(out).is_ok(),
+        None => false,
+    }
 }
 
 /// Extract (or reuse cached) text for `files` and build the index.
 /// Runs on a small dedicated pool so it never competes with search.
+///
+/// Files are read in chunks: a chunk's words exist as strings only until they are
+/// interned, so peak memory is the interned dictionary plus 4 bytes per
+/// word-in-document, not one heap string per word.
 pub fn build_index(files: Vec<Doc>, cache: &Path, cancel: &AtomicBool, progress: &AtomicUsize) -> Option<ContentIndex> {
-    let old = load_cache(cache);
+    let mut old = load_cache(cache);
     let threads = (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) / 4).max(1);
     // Large stacks: deeply nested PDFs recurse deeply in the parser, and a stack
     // overflow aborts the whole process (catch_unwind cannot stop it).
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .stack_size(64 << 20)
-        .thread_name(|i| format!("seek-content-{i}"))
-        .build()
-        .ok()?;
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(64 << 20).thread_name(|i| format!("seek-content-{i}")).build().ok()?;
     let mut files = files;
     files.truncate(MAX_DOCS);
-    let docs: Vec<(Doc, Vec<String>)> = pool.install(|| {
-        files
-            .into_par_iter()
-            .filter_map(|d| {
-                if cancel.load(Ordering::Relaxed) {
-                    return None;
-                }
-                progress.fetch_add(1, Ordering::Relaxed);
-                if let Some((mt, toks)) = old.get(&d.path) {
-                    if *mt == d.mtime {
-                        return Some((d, toks.clone()));
+    let mut words = Interner::default();
+    let mut old_map = vec![u32::MAX; old.words.len()];
+    let mut docs: Vec<(Doc, Vec<u32>)> = Vec::with_capacity(files.len());
+    let mut files = files.into_iter().peekable();
+    while files.peek().is_some() {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        let chunk: Vec<Doc> = files.by_ref().take(256).collect();
+        // `None`: unchanged since the cached run.
+        let read: Vec<(Doc, Option<Vec<String>>)> = pool.install(|| {
+            chunk
+                .into_par_iter()
+                .map(|d| {
+                    progress.fetch_add(1, Ordering::Relaxed);
+                    if cancel.load(Ordering::Relaxed) || old.docs.get(&d.path).is_some_and(|(mt, _)| *mt == d.mtime) {
+                        return (d, None);
                     }
-                }
-                // Files with no text (scanned PDFs) or that fail to parse are kept with an
-                // empty word list, so they are not parsed again until they change.
-                let mut toks = Vec::new();
-                if let Some(text) = Path::new(&d.path).extension().and_then(|e| extract(Path::new(&d.path), &e.to_string_lossy().to_lowercase())) {
-                    tokenize(&text, &mut toks);
-                }
-                Some((d, toks))
-            })
-            .collect()
-    });
+                    // Files with no text (scanned PDFs) or that fail to parse are kept with an
+                    // empty word list, so they are not parsed again until they change.
+                    let mut toks = Vec::new();
+                    if let Some(text) = Path::new(&d.path).extension().and_then(|e| extract(Path::new(&d.path), &e.to_string_lossy().to_lowercase())) {
+                        tokenize(&text, &mut toks);
+                    }
+                    (d, Some(toks))
+                })
+                .collect()
+        });
+        for (d, toks) in read {
+            let ids = match toks {
+                Some(toks) => toks.iter().map(|t| words.id(t)).collect(),
+                None => match old.docs.remove(&d.path) {
+                    Some((_, ids)) => ids
+                        .into_iter()
+                        .map(|o| {
+                            let slot = &mut old_map[o as usize];
+                            if *slot == u32::MAX {
+                                *slot = words.id(&old.words[o as usize]);
+                            }
+                            *slot
+                        })
+                        .collect(),
+                    None => continue, // cancelled mid-chunk
+                },
+            };
+            docs.push((d, ids));
+        }
+    }
     drop(old);
+    drop(old_map);
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
-    if let Err(e) = save_cache(cache, &docs) {
+    words.map = FxHashMap::default(); // only `words` is needed from here on
+    if let Err(e) = save_cache(cache, &words.words, &docs) {
         log::warn!("could not save content cache: {e}");
     }
-    Some(ContentIndex::build(docs.into_iter().filter(|(_, toks)| !toks.is_empty()).collect()))
+    Some(ContentIndex::build_ids(words, docs))
 }
 
 #[cfg(test)]
@@ -565,10 +956,61 @@ mod tests {
         let ci = build_index(files.clone(), &cache, &c, &p).unwrap();
         assert!(ci.is_empty());
         // Kept in the cache with no words, at the same modified time.
-        assert_eq!(load_cache(&cache).get(&files[0].path), Some(&(5, Vec::new())));
+        assert_eq!(load_cache(&cache).docs.get(&files[0].path), Some(&(5, Vec::new())));
         // Not read again: replace the file's text without changing the recorded mtime.
         std::fs::write(&empty, "zanzibar").unwrap();
         assert!(build_index(files, &cache, &c, &p).unwrap().is_empty());
+    }
+
+    #[test]
+    fn worker_roundtrip() {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a.md");
+        std::fs::write(&a, "zanzibar offsite notes").unwrap();
+        let files = vec![Doc { path: a.to_string_lossy().into(), mtime: 7 }];
+        let (list, cache, out) = (d.path().join("list"), d.path().join("c.bin"), d.path().join("c.idx"));
+        write_doc_list(&files, &list).unwrap();
+        assert!(run_worker(&list, &cache, &out));
+        let ci = ContentIndex::load(&out).unwrap();
+        assert_eq!(ci.query(&["zanz".into()], 10), (1, vec![0]));
+        assert_eq!(ci.docs[0].mtime, 7);
+        // Damaged files are refused, not trusted.
+        let mut bytes = std::fs::read(&out).unwrap();
+        bytes.truncate(bytes.len() - 3);
+        std::fs::write(&out, &bytes).unwrap();
+        assert!(ContentIndex::load(&out).is_none());
+    }
+
+    #[test]
+    fn hostile_inputs_are_cheap() {
+        // Entities: one '&' after another used to rescan the rest of the text each time.
+        let amps = "&".repeat(2_000_000);
+        let t = std::time::Instant::now();
+        let mut out = String::new();
+        decode_entities(&amps, &mut out);
+        assert_eq!(out.len(), amps.len());
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+
+        // Deep nesting would overflow lopdf's stack (an abort, not a panic).
+        let mut deep = b"%PDF-1.4\n1 0 obj ".to_vec();
+        deep.extend(std::iter::repeat_n(b'[', 100_000));
+        assert!(!pdf_is_safe(&deep));
+        // Brackets inside strings and comments don't count.
+        let mut fine = b"%PDF-1.4\n%[[[[[[\n1 0 obj (".to_vec();
+        fine.extend(std::iter::repeat_n(b'[', 1000));
+        fine.extend_from_slice(b") [ << /A [1 2] >> ] endobj");
+        assert!(pdf_is_safe(&fine));
+        assert!(pdf_is_safe(&make_pdf(&["Hello"])));
+
+        // A small stream that inflates to a huge size.
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut z, &vec![0u8; 200 * 1024 * 1024]).unwrap();
+        let bomb_data = z.finish().unwrap();
+        let mut bomb = b"%PDF-1.4\n1 0 obj << /Filter /FlateDecode /Length 1 >>\nstream\n".to_vec();
+        bomb.extend_from_slice(&bomb_data);
+        bomb.extend_from_slice(b"\nendstream endobj");
+        assert!(bomb.len() < 1024 * 1024);
+        assert!(!pdf_is_safe(&bomb));
     }
 
     #[test]
@@ -598,11 +1040,7 @@ mod tests {
             tokenize(s, &mut v);
             v
         };
-        let ci = ContentIndex::build(vec![
-            (doc("a"), mk("quarterly invoice for acme")),
-            (doc("b"), mk("inventory list for acme")),
-            (doc("c"), mk("nothing relevant")),
-        ]);
+        let ci = ContentIndex::build(vec![(doc("a"), mk("quarterly invoice for acme")), (doc("b"), mk("inventory list for acme")), (doc("c"), mk("nothing relevant"))]);
         assert_eq!(ci.query(&["inv".into()], 10), (2, vec![0, 1]));
         assert_eq!(ci.query(&["invoice".into(), "acme".into()], 10), (1, vec![0]));
         assert_eq!(ci.query(&["zzz".into()], 10).0, 0);

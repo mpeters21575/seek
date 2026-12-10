@@ -16,6 +16,8 @@ pub const F_DELETED: u8 = 1;
 pub const F_HIDDEN: u8 = 2;
 pub const F_ASCII: u8 = 4;
 pub const F_ROOT: u8 = 8;
+/// Symlink or junction: listed, never descended into.
+pub const F_LINK: u8 = 16;
 
 /// 32 bytes, no padding, so the whole array can be written and read as raw bytes.
 #[repr(C)]
@@ -140,12 +142,7 @@ impl Index {
     }
 
     pub fn with_capacity(entries: usize, name_bytes: usize) -> Index {
-        Index {
-            meta: Vec::with_capacity(entries),
-            masks: Vec::with_capacity(entries),
-            names: Vec::with_capacity(name_bytes),
-            ..Index::default()
-        }
+        Index { meta: Vec::with_capacity(entries), masks: Vec::with_capacity(entries), names: Vec::with_capacity(name_bytes), ..Index::default() }
     }
 
     pub(crate) fn from_parts(meta: Vec<Meta>, masks: Vec<u64>, names: Vec<u8>) -> Index {
@@ -223,17 +220,7 @@ impl Index {
             flags |= F_ROOT;
             self.roots.push(id);
         }
-        self.meta.push(Meta {
-            mtime,
-            size,
-            name_off: self.names.len() as u32,
-            parent,
-            name_len: name.len() as u16,
-            kind: kind as u8,
-            flags,
-            depth,
-            _pad: 0,
-        });
+        self.meta.push(Meta { mtime, size, name_off: self.names.len() as u32, parent, name_len: name.len() as u16, kind: kind as u8, flags, depth, _pad: 0 });
         self.masks.push(char_mask(name));
         self.names.extend_from_slice(name.as_bytes());
         if self.lookup_ready && parent != NO_PARENT {
@@ -323,6 +310,35 @@ impl Index {
 
     pub fn set_size(&mut self, id: u32, size: u64) {
         self.meta[id as usize].size = size;
+    }
+
+    /// Delete an entry without yet marking what is below it: call
+    /// [`sweep_deleted`](Self::sweep_deleted) after a batch, so removing many folders
+    /// costs one pass instead of one pass each. Children of a deleted folder are
+    /// already unreachable by path.
+    pub fn remove_deferred(&mut self, id: u32) -> Option<u32> {
+        let i = id as usize;
+        if self.meta[i].is(F_DELETED) {
+            return None;
+        }
+        self.meta[i].flags |= F_DELETED;
+        self.deleted += 1;
+        if self.meta[i].is(F_ROOT) {
+            self.roots.retain(|&r| r != id);
+        }
+        (self.meta[i].kind() == Kind::Folder).then_some(id)
+    }
+
+    /// Mark everything below deleted folders with ids from `from` on.
+    pub fn sweep_deleted(&mut self, from: u32) {
+        // Children always have larger ids than their parent: one forward pass.
+        for j in from as usize + 1..self.meta.len() {
+            let p = self.meta[j].parent;
+            if p != NO_PARENT && self.meta[p as usize].is(F_DELETED) && !self.meta[j].is(F_DELETED) {
+                self.meta[j].flags |= F_DELETED;
+                self.deleted += 1;
+            }
+        }
     }
 
     /// Delete an entry and, for folders, everything below it.

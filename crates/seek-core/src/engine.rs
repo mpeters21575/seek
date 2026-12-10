@@ -22,7 +22,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -39,12 +39,26 @@ pub struct Hit {
     pub content: bool,
     /// Bytes (files only; 0 for folders and apps). Used to group results by size.
     pub size: u64,
+    /// Every matching file with the same name and size, this one first. Empty when
+    /// there is only one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<Location>,
+}
+
+/// One location of a file that exists more than once.
+#[derive(Clone, Debug, Serialize)]
+pub struct Location {
+    pub path: String,
+    pub dir: String,
+    pub modified: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SearchResponse {
     pub total: usize,
     pub hits: Vec<Hit>,
+    /// Results that stand for more than one copy of a file.
+    pub dup_sets: usize,
     pub micros: u64,
 }
 
@@ -57,13 +71,16 @@ pub struct Status {
     pub content_building: bool,
     pub apps: usize,
     pub last_scan_ms: u64,
+    /// The last scan was incremental (only changed folders were listed again).
+    pub last_scan_quick: bool,
     pub memory_mb: f64,
     pub roots: Vec<String>,
 }
 
 enum Cmd {
     Paths(Vec<PathBuf>),
-    Rescan,
+    /// `true`: list every folder again; `false`: only folders that changed.
+    Rescan(bool),
     Content,
     Shutdown(Sender<()>),
 }
@@ -86,6 +103,53 @@ struct Cand {
     score: i32,
     src: Src,
     path: String,
+}
+
+const INDEX_FILE: &str = "index.bin";
+const CONTENT_FILE: &str = "content.bin";
+/// The finished document index, written by the worker process.
+const CONTENT_INDEX_FILE: &str = "content.idx";
+
+/// Runs the document reader in another process: (document list, text cache,
+/// output index, cancel flag) → success. See [`Engine::set_content_worker`].
+pub type ContentWorker = dyn Fn(&Path, &Path, &Path, &AtomicBool) -> bool + Send + Sync;
+
+fn index_dir_for(paths: &Paths, s: &Settings) -> PathBuf {
+    if s.index.dir.is_empty() {
+        paths.index_cache.parent().map(Path::to_path_buf).unwrap_or_default()
+    } else {
+        settings::expand(&s.index.dir)
+    }
+}
+
+/// Make sure Seek can keep its index in `dir` (creates it, writes a probe file).
+fn check_index_dir(dir: &Path) -> std::io::Result<()> {
+    if !dir.is_absolute() {
+        return Err(std::io::Error::other("use a full path, such as D:\\SeekIndex"));
+    }
+    std::fs::create_dir_all(dir)?;
+    let probe = dir.join(".seek-write-test");
+    std::fs::write(&probe, b"")?;
+    std::fs::remove_file(&probe)
+}
+
+/// Move the cache files to a new folder (rename, or copy + delete across drives).
+/// Nothing is rebuilt: the index in memory is unchanged, only where it is saved.
+fn move_caches(from: &Path, to: &Path) {
+    for name in [INDEX_FILE, CONTENT_FILE, CONTENT_INDEX_FILE] {
+        let (a, b) = (from.join(name), to.join(name));
+        if !a.is_file() || a == b {
+            continue;
+        }
+        if std::fs::rename(&a, &b).is_err() {
+            match std::fs::copy(&a, &b) {
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&a);
+                }
+                Err(e) => log::warn!("could not move {} to {}: {e}", a.display(), b.display()),
+            }
+        }
+    }
 }
 
 const APP_BONUS: i32 = 25;
@@ -116,10 +180,76 @@ pub struct Engine {
     details_gen: AtomicU64,
     /// At most one whole-document preview extraction runs at a time.
     heavy_preview: Mutex<()>,
+    /// When the scan that built the current index started (unix seconds; 0 = none yet)
+    /// and the index settings it used. A quick re-index needs both.
+    scan_started: AtomicI64,
+    scan_fingerprint: AtomicU64,
+    /// Set by shutdown: a running scan stops early and is thrown away.
+    scan_cancel: AtomicBool,
+    me: std::sync::Weak<Engine>,
+    content_worker: RwLock<Option<Arc<ContentWorker>>>,
+    /// Whether history paths outside the index still exist, checked off the search
+    /// path (a disconnected network drive can block `exists()` for seconds).
+    exists_cache: Mutex<rustc_hash::FxHashMap<String, (bool, Instant)>>,
+}
+
+/// Fold files with the same name (ignoring case) and the same size into one result:
+/// the best-ranked copy stands for the group, the others follow it in rank order.
+/// Returns the groups and how many candidates were folded away.
+#[derive(Default)]
+struct Applied {
+    /// Entries added, removed or replaced.
+    structure: bool,
+    /// Only modified times or sizes changed.
+    meta: bool,
+    /// A document the content index reads was added or modified.
+    docs: bool,
+}
+
+fn group_copies(cands: Vec<Cand>, idx: &Index) -> (Vec<Vec<Cand>>, usize) {
+    let mut groups: Vec<Vec<Cand>> = Vec::with_capacity(cands.len());
+    let mut by_key: rustc_hash::FxHashMap<(String, u64), usize> = rustc_hash::FxHashMap::default();
+    let mut merged = 0;
+    for c in cands {
+        let file = match &c.src {
+            Src::Entry(id) => {
+                let meta = idx.meta(*id);
+                (meta.kind() == Kind::File).then_some(meta.size)
+            }
+            Src::Doc(_) | Src::Hist(_, Kind::File) => idx.find_path(&c.path).map(|id| idx.meta(id).size),
+            _ => None,
+        }
+        .filter(|&size| size > 0); // empty files (__init__.py, .gitkeep) are not copies of each other
+        let Some(size) = file else {
+            groups.push(vec![c]);
+            continue;
+        };
+        let key = (file_name(&c.path).to_lowercase(), size);
+        match by_key.get(&key) {
+            Some(&g) => {
+                groups[g].push(c);
+                merged += 1;
+            }
+            None => {
+                by_key.insert(key, groups.len());
+                groups.push(vec![c]);
+            }
+        }
+    }
+    (groups, merged)
+}
+
+fn copy_of(path: &str, idx: &Index) -> Location {
+    let mtime = idx.find_path(path).map_or(0, |id| idx.meta(id).mtime);
+    Location { path: path.to_string(), dir: display_path(parent_of(path)), modified: format::modified(mtime) }
 }
 
 fn lower_key(p: &str) -> String {
-    if cfg!(target_os = "linux") { p.to_string() } else { p.to_lowercase() }
+    if cfg!(target_os = "linux") {
+        p.to_string()
+    } else {
+        p.to_lowercase()
+    }
 }
 
 fn file_name(p: &str) -> &str {
@@ -134,6 +264,10 @@ fn is_doc(name: &str) -> bool {
 /// Wait after the last document change before refreshing the content index.
 #[cfg(not(test))]
 const CONTENT_REFRESH_DELAY: Duration = Duration::from_secs(20);
+#[cfg(not(test))]
+const CONTENT_MIN_INTERVAL: Duration = Duration::from_secs(180);
+#[cfg(test)]
+const CONTENT_MIN_INTERVAL: Duration = Duration::from_secs(1);
 #[cfg(test)]
 const CONTENT_REFRESH_DELAY: Duration = Duration::from_secs(1);
 
@@ -176,7 +310,9 @@ impl Engine {
         let history = History::load(&paths.history_file);
         let (tx, rx) = crossbeam_channel::unbounded();
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
-        Arc::new(Engine {
+        Arc::new_cyclic(|me| Engine {
+            me: me.clone(),
+            content_worker: RwLock::new(None),
             settings: RwLock::new(settings),
             index: RwLock::new(Index::new()),
             apps: RwLock::new(Arc::new(Vec::new())),
@@ -199,12 +335,35 @@ impl Engine {
             stopping: AtomicBool::new(false),
             details_gen: AtomicU64::new(0),
             heavy_preview: Mutex::new(()),
+            scan_started: AtomicI64::new(0),
+            scan_fingerprint: AtomicU64::new(0),
+            scan_cancel: AtomicBool::new(false),
+            exists_cache: Mutex::new(rustc_hash::FxHashMap::default()),
             paths,
         })
     }
 
     pub fn paths(&self) -> &Paths {
         &self.paths
+    }
+
+    /// Folder holding index.bin and content.bin: Settings → "Store index in", or the default.
+    pub fn index_dir(&self) -> PathBuf {
+        index_dir_for(&self.paths, &self.settings.read())
+    }
+
+    fn index_cache(&self) -> PathBuf {
+        self.index_dir().join(INDEX_FILE)
+    }
+
+    /// Read documents in a separate process (the app passes one that starts
+    /// itself with a worker flag). Without one, documents are read on a thread.
+    pub fn set_content_worker(&self, worker: Arc<ContentWorker>) {
+        *self.content_worker.write() = Some(worker);
+    }
+
+    fn content_cache(&self) -> PathBuf {
+        self.index_dir().join(CONTENT_FILE)
     }
 
     /// Called from engine threads whenever [`Status`] changes.
@@ -245,10 +404,16 @@ impl Engine {
     pub fn start(self: &Arc<Self>) {
         let fp = self.settings.read().index_fingerprint();
         let t = Instant::now();
-        if let Some(mut idx) = persist::load_index(&self.paths.index_cache, fp) {
+        if let Some(mut idx) = persist::load_index(&self.index_cache(), fp) {
             idx.build_lookup();
             log::info!("loaded {} cached entries in {:?}", idx.live(), t.elapsed());
             *self.index.write() = idx;
+            if self.settings.read().index.contents {
+                // Searchable inside documents right away; the refresh follows.
+                if let Some(ci) = ContentIndex::load(&self.index_dir().join(CONTENT_INDEX_FILE)) {
+                    *self.content.write() = Some(Arc::new(ci));
+                }
+            }
             self.refresh_counts();
             self.spawn_content_build();
         }
@@ -256,12 +421,42 @@ impl Engine {
         std::thread::Builder::new().name("seek-apps".into()).spawn(move || me.apps_loop()).expect("apps thread");
         let me = self.clone();
         let rx = self.rx.lock().take().expect("start() called twice");
-        std::thread::Builder::new().name("seek-indexer".into()).stack_size(16 << 20).spawn(move || me.indexer_loop(rx)).expect("indexer thread");
+        std::thread::Builder::new()
+            .name("seek-indexer".into())
+            .stack_size(16 << 20)
+            .spawn(move || {
+                // A bug must not silently end indexing for the rest of the session:
+                // restart the loop (with a full scan) after a panic.
+                let mut restarts = 0;
+                loop {
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| me.indexer_loop(&rx))) {
+                        Ok(()) => return,
+                        Err(_) if restarts < 5 && !me.stopping.load(Ordering::Relaxed) => {
+                            restarts += 1;
+                            log::error!("indexer crashed; restarting ({restarts})");
+                            me.set_status(|s| s.scanning = false);
+                            std::thread::sleep(Duration::from_secs(2));
+                        }
+                        Err(_) => {
+                            log::error!("indexer crashed too often; live updates are off");
+                            me.set_status(|s| {
+                                s.scanning = false;
+                                s.watching = false;
+                            });
+                            return;
+                        }
+                    }
+                }
+            })
+            .expect("indexer thread");
     }
 
     /// Save state and stop background work (waits up to 3 s).
     pub fn shutdown(&self) {
-        self.stopping.store(true, Ordering::SeqCst);
+        if self.stopping.swap(true, Ordering::SeqCst) {
+            return; // already done (Quit, then the Exit event)
+        }
+        self.scan_cancel.store(true, Ordering::SeqCst);
         self.content_cancel.lock().store(true, Ordering::SeqCst);
         let (tx, rx) = crossbeam_channel::bounded(1);
         if self.tx.send(Cmd::Shutdown(tx)).is_ok() {
@@ -277,18 +472,32 @@ impl Engine {
     /// If saving fails nothing changes, so the running app always matches the file.
     pub fn update_settings(&self, mut new: Settings) -> std::io::Result<Settings> {
         new.sanitize();
-        new.save(&self.paths.settings_file)?;
-        let old = std::mem::replace(&mut *self.settings.write(), new.clone());
+        let (old_dir, new_dir) = (self.index_dir(), index_dir_for(&self.paths, &new));
+        if new_dir != old_dir {
+            check_index_dir(&new_dir).map_err(|e| std::io::Error::other(format!("can't store the index in {}: {e}", new_dir.display())))?;
+        }
+        // Save and swap under one lock, so two quick changes can't leave the file
+        // and the running app different.
+        let old = {
+            let mut cur = self.settings.write();
+            new.save(&self.paths.settings_file)?;
+            std::mem::replace(&mut *cur, new.clone())
+        };
+        if new_dir != old_dir {
+            move_caches(&old_dir, &new_dir);
+        }
         if old.index_fingerprint() != new.index_fingerprint() {
-            let _ = self.tx.send(Cmd::Rescan);
+            let _ = self.tx.send(Cmd::Rescan(true));
         } else if old.index.contents != new.index.contents {
             let _ = self.tx.send(Cmd::Content);
         }
         Ok(new)
     }
 
-    pub fn request_rescan(&self) {
-        let _ = self.tx.send(Cmd::Rescan);
+    /// Re-index. `full == false` lists only folders that changed since the last scan
+    /// (falls back to a full scan when there is no earlier scan to compare with).
+    pub fn request_rescan(&self, full: bool) {
+        let _ = self.tx.send(Cmd::Rescan(full));
     }
 
     // ───────────────────────────── search ─────────────────────────────
@@ -326,10 +535,10 @@ impl Engine {
         }
 
         let mut m = search::matcher();
-        if matches!(scope, Scope::All | Scope::App) && q.path_terms.is_empty() {
+        if matches!(scope, Scope::All | Scope::App) && q.path_terms.is_empty() && q.exts.is_empty() {
             for (i, a) in apps.iter().enumerate() {
                 if a.may_match(&q) {
-                    if let Some(s) = search::score_name(&a.name, &q, &mut m) {
+                    if let Some(s) = search::score_name(&a.name, &q, false, &mut m) {
                         total += 1;
                         cands.push(Cand { score: s + APP_BONUS, src: Src::App(i), path: a.target.clone() });
                     }
@@ -346,7 +555,11 @@ impl Engine {
                 let shown = docs.len();
                 for d in docs {
                     let doc = &ci.docs[d as usize];
-                    if (scope == Scope::Recent && doc.mtime < cutoff) || seen.contains(&lower_key(&doc.path)) || idx.find_path(&doc.path).is_none() {
+                    if (scope == Scope::Recent && doc.mtime < cutoff)
+                        || seen.contains(&lower_key(&doc.path))
+                        || q.ext_filter(file_name(&doc.path), true).is_none()
+                        || idx.find_path(&doc.path).is_none()
+                    {
                         continue;
                     }
                     total += 1;
@@ -357,12 +570,13 @@ impl Engine {
             }
         }
 
+        let mut unknown: Vec<String> = Vec::new();
         if recency {
             let h = self.history.lock();
             for c in &mut cands {
                 c.score += h.bonus(&c.path, now);
             }
-            for item in h.top(now).into_iter().take(400) {
+            for item in h.top(now, 400) {
                 let fits = match scope {
                     Scope::All => true,
                     Scope::File => item.kind == Kind::File,
@@ -373,9 +587,8 @@ impl Engine {
                 if !fits || seen.contains(&lower_key(&item.path)) || !q.path_terms.is_empty() {
                     continue;
                 }
-                if let Some(s) = search::score_name(&item.name, &q, &mut m) {
-                    let exists = item.kind == Kind::App && apps.iter().any(|a| a.target == item.path) || Path::new(&item.path).exists();
-                    if exists {
+                if let Some(s) = search::score_name(&item.name, &q, item.kind == Kind::File, &mut m) {
+                    if self.still_there(&item, &idx, &apps, &mut unknown) {
                         total += 1;
                         seen.insert(lower_key(&item.path));
                         cands.push(Cand { score: s + h.bonus(&item.path, now), path: item.path.clone(), src: Src::Hist(item.name, item.kind) });
@@ -385,12 +598,25 @@ impl Engine {
         }
 
         cands.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| file_name(&a.path).len().cmp(&file_name(&b.path).len())));
-        cands.truncate(limit);
-        let hits = cands.into_iter().map(|c| self.make_hit(c, &idx, &apps, content_index.as_deref(), &q, &mut m)).collect();
+        let (mut groups, merged) = group_copies(cands, &idx);
+        total = total.saturating_sub(merged);
+        let dup_sets = groups.iter().filter(|g| g.len() > 1).count();
+        groups.truncate(limit);
+        let hits = groups
+            .into_iter()
+            .map(|mut g| {
+                let copies = if g.len() > 1 { g.iter().map(|c| copy_of(&c.path, &idx)).collect() } else { Vec::new() };
+                let mut hit = self.make_hit(g.swap_remove(0), &idx, &apps, content_index.as_deref(), &q, &mut m);
+                hit.copies = copies;
+                hit
+            })
+            .collect();
+        drop(idx);
+        self.check_exists_later(unknown);
         if self.gen.load(Ordering::SeqCst) != gen {
             return None;
         }
-        Some(SearchResponse { total, hits, micros: t0.elapsed().as_micros() as u64 })
+        Some(SearchResponse { total, hits, dup_sets, micros: t0.elapsed().as_micros() as u64 })
     }
 
     fn make_hit(&self, c: Cand, idx: &Index, apps: &[App], ci: Option<&ContentIndex>, q: &ParsedQuery, m: &mut nucleo_matcher::Matcher) -> Hit {
@@ -417,7 +643,7 @@ impl Engine {
             Kind::File => preview::ext_upper(&name),
         };
         let hl = search::to_ranges(&search::highlight_name(&name, q, m));
-        Hit { path: c.path, name, dir, kind, ext, hl, content, size }
+        Hit { path: c.path, name, dir, kind, ext, hl, content, size, copies: Vec::new() }
     }
 
     /// Empty query: things you opened recently, then recently modified files.
@@ -431,13 +657,24 @@ impl Engine {
             let mut list: Vec<(i32, &App)> = apps.iter().map(|a| (if recency { h.bonus(&a.target, now) } else { 0 }, a)).collect();
             list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
             total = list.len();
-            hits.extend(list.into_iter().take(limit).map(|(_, a)| Hit { path: a.target.clone(), name: a.name.clone(), dir: display_path(&a.dir), kind: Kind::App, ext: "APP".into(), hl: Vec::new(), content: false, size: 0 }));
-            return SearchResponse { total, hits, micros: t0.elapsed().as_micros() as u64 };
+            hits.extend(list.into_iter().take(limit).map(|(_, a)| Hit {
+                path: a.target.clone(),
+                name: a.name.clone(),
+                dir: display_path(&a.dir),
+                kind: Kind::App,
+                ext: "APP".into(),
+                hl: Vec::new(),
+                content: false,
+                size: 0,
+                copies: Vec::new(),
+            }));
+            return SearchResponse { total, hits, dup_sets: 0, micros: t0.elapsed().as_micros() as u64 };
         }
         let idx = self.index.read();
+        let mut unknown: Vec<String> = Vec::new();
         if recency {
             let h = self.history.lock();
-            for item in h.top(now).into_iter().take(20) {
+            for item in h.top(now, 20) {
                 let fits = match scope {
                     Scope::All => true,
                     Scope::File => item.kind == Kind::File,
@@ -445,17 +682,20 @@ impl Engine {
                     Scope::Recent => item.rec.last >= cutoff,
                     Scope::App => false,
                 };
-                let exists = if item.kind == Kind::App { apps.iter().any(|a| a.target == item.path) } else { Path::new(&item.path).exists() };
-                if fits && exists {
+                if fits && self.still_there(&item, &idx, &apps, &mut unknown) {
                     seen.insert(lower_key(&item.path));
-                    let dir = if item.kind == Kind::App { apps.iter().find(|a| a.target == item.path).map(|a| a.dir.clone()).unwrap_or_default() } else { display_path(parent_of(&item.path)) };
+                    let dir = if item.kind == Kind::App {
+                        apps.iter().find(|a| a.target == item.path).map(|a| a.dir.clone()).unwrap_or_default()
+                    } else {
+                        display_path(parent_of(&item.path))
+                    };
                     let ext = match item.kind {
                         Kind::Folder => String::new(),
                         Kind::App => "APP".into(),
                         Kind::File => preview::ext_upper(&item.name),
                     };
                     let size = if item.kind == Kind::File { idx.find_path(&item.path).map_or(0, |id| idx.meta(id).size) } else { 0 };
-                    hits.push(Hit { path: item.path, name: item.name, dir, kind: item.kind, ext, hl: Vec::new(), content: false, size });
+                    hits.push(Hit { path: item.path, name: item.name, dir, kind: item.kind, ext, hl: Vec::new(), content: false, size, copies: Vec::new() });
                     total += 1;
                 }
             }
@@ -475,9 +715,54 @@ impl Engine {
             let kind = idx.meta(id).kind();
             let ext = if kind == Kind::Folder { String::new() } else { preview::ext_upper(&name) };
             let size = idx.meta(id).size;
-            hits.push(Hit { dir: display_path(parent_of(&path)), path, name, kind, ext, hl: Vec::new(), content: false, size });
+            hits.push(Hit { dir: display_path(parent_of(&path)), path, name, kind, ext, hl: Vec::new(), content: false, size, copies: Vec::new() });
         }
-        SearchResponse { total, hits, micros: t0.elapsed().as_micros() as u64 }
+        drop(idx);
+        self.check_exists_later(unknown);
+        SearchResponse { total, hits, dup_sets: 0, micros: t0.elapsed().as_micros() as u64 }
+    }
+
+    /// Whether a history item can still be shown, without touching the disk: indexed
+    /// paths are known; others use the last background check (assumed present until
+    /// checked; unknown ones are collected for [`check_exists_later`](Self::check_exists_later)).
+    fn still_there(&self, item: &crate::history::Item, idx: &Index, apps: &[App], unknown: &mut Vec<String>) -> bool {
+        if item.kind == Kind::App {
+            return apps.iter().any(|a| a.target == item.path);
+        }
+        if idx.find_path(&item.path).is_some() {
+            return true;
+        }
+        match self.exists_cache.lock().get(&item.path) {
+            Some(&(there, at)) if at.elapsed() < Duration::from_secs(300) => there,
+            cached => {
+                unknown.push(item.path.clone());
+                cached.is_none_or(|c| c.0)
+            }
+        }
+    }
+
+    fn check_exists_later(&self, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        // Mark as checked now so the next keystrokes don't queue them again.
+        {
+            let mut c = self.exists_cache.lock();
+            if c.len() > 4096 {
+                c.clear();
+            }
+            for p in &paths {
+                let prev = c.get(p).is_none_or(|e| e.0);
+                c.insert(p.clone(), (prev, Instant::now()));
+            }
+        }
+        let Some(me) = self.me.upgrade() else { return };
+        let _ = std::thread::Builder::new().name("seek-exists".into()).spawn(move || {
+            for p in paths {
+                let there = Path::new(&p).exists();
+                me.exists_cache.lock().insert(p, (there, Instant::now()));
+            }
+        });
     }
 
     /// Right-hand pane: kind, size, modified and a preview.
@@ -504,12 +789,12 @@ impl Engine {
         } else {
             actions::open(path)?;
         }
-        let (file, data) = {
+        let snap = {
             let mut h = self.history.lock();
             h.record(path, name, kind, unix_now());
             h.snapshot()
         };
-        std::thread::spawn(move || History::save_bytes(&file, &data));
+        std::thread::spawn(move || snap.save());
         Ok(())
     }
 
@@ -521,16 +806,22 @@ impl Engine {
     /// next search shows the new name without waiting for the file watcher.
     pub fn rename(&self, path: &str, new_name: &str) -> std::io::Result<String> {
         let new = actions::rename(path, new_name)?;
-        if new.to_lowercase() == path.to_lowercase() {
-            // Case-only rename: the old path still "exists" on Windows and macOS, so
-            // drop the entry and let it be added again under its new spelling.
-            let mut idx = self.index.write();
-            if let Some(id) = idx.find_path(path) {
-                idx.remove(id);
-                idx.bump_version();
+        if new.to_lowercase() == path.to_lowercase() && new != path {
+            // Case-only rename: the old spelling still "exists" on Windows and macOS,
+            // so drop the entry and add only the new spelling (the old one, checked
+            // too, would bring the old name back).
+            {
+                let mut idx = self.index.write();
+                if let Some(id) = idx.find_path(path) {
+                    idx.remove(id);
+                    idx.bump_version();
+                }
             }
+            self.after_file_op(&[&new]);
+            self.forget(path);
+        } else {
+            self.after_file_op(&[path, &new]);
         }
-        self.after_file_op(&[path, &new]);
         Ok(new)
     }
 
@@ -545,12 +836,16 @@ impl Engine {
         let batch = paths.iter().map(PathBuf::from).collect();
         // The watcher sees the same change too and schedules the content refresh.
         self.apply_changes(batch);
-        let (file, data) = {
+        self.forget(paths[0]);
+    }
+
+    fn forget(&self, path: &str) {
+        let snap = {
             let mut h = self.history.lock();
-            h.forget(paths[0]);
+            h.forget(path);
             h.snapshot()
         };
-        std::thread::spawn(move || History::save_bytes(&file, &data));
+        std::thread::spawn(move || snap.save());
     }
 
     // ───────────────────────────── background ─────────────────────────────
@@ -582,7 +877,7 @@ impl Engine {
         let tx = self.tx.clone();
         let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
             Ok(ev) if ev.need_rescan() => {
-                let _ = tx.send(Cmd::Rescan);
+                let _ = tx.send(Cmd::Rescan(true));
             }
             Ok(ev) if !matches!(ev.kind, notify::EventKind::Access(_)) && !ev.paths.is_empty() => {
                 let _ = tx.send(Cmd::Paths(ev.paths));
@@ -601,22 +896,28 @@ impl Engine {
         any.then_some(w)
     }
 
-    fn indexer_loop(self: Arc<Self>, rx: Receiver<Cmd>) {
+    fn indexer_loop(self: &Arc<Self>, rx: &Receiver<Cmd>) {
         let mut watcher: Option<notify::RecommendedWatcher> = None;
-        let mut need_scan = true;
+        // Some(full) when a scan is due.
+        let mut need_scan: Option<bool> = Some(true);
         let mut pending: FxHashSet<PathBuf> = FxHashSet::default();
         let mut first_pending = Instant::now();
         let mut last_event = Instant::now();
         let mut dirty = false;
+        let mut meta_dirty = false;
         let mut last_save = Instant::now();
-        let mut last_drive_check = Instant::now();
+        let mut last_compact_check = Instant::now();
+        let mut last_content_build: Option<Instant> = None;
+        // Drives are probed on their own thread: a disconnected network drive can
+        // block for seconds, and this thread must keep applying file changes.
         let mut drives_seen = drives::external_roots();
+        let drives_rx = self.watch_drives(drives_seen.clone());
         // Set when the watcher saw a document added or changed; the content index is refreshed once things settle.
         let mut docs_changed_at: Option<Instant> = None;
 
         loop {
-            if need_scan && !self.stopping.load(Ordering::Relaxed) {
-                need_scan = false;
+            if let (Some(full), false) = (need_scan, self.stopping.load(Ordering::Relaxed)) {
+                need_scan = None;
                 let settings = self.settings();
                 let roots = resolve_roots(&settings);
                 // Watch first so nothing that changes during the scan is missed.
@@ -627,11 +928,12 @@ impl Engine {
                     s.watching = watching;
                     s.roots = roots.iter().map(|r| display_path(r)).collect();
                 });
-                self.full_scan(&settings, &roots);
-                if let Err(e) = persist::save_index(&self.paths.index_cache, &self.index.read(), settings.index_fingerprint()) {
-                    log::warn!("could not save index cache: {e}");
+                if !self.full_scan(&settings, &roots, full) {
+                    continue; // stopped by shutdown
                 }
+                self.save_index();
                 dirty = false;
+                meta_dirty = false;
                 last_save = Instant::now();
                 docs_changed_at = None;
                 self.spawn_content_build();
@@ -646,12 +948,11 @@ impl Engine {
                     pending.extend(ps);
                     last_event = Instant::now();
                 }
-                Ok(Cmd::Rescan) => need_scan = true,
+                Ok(Cmd::Rescan(full)) => need_scan = Some(full || need_scan == Some(true)),
                 Ok(Cmd::Content) => self.spawn_content_build(),
                 Ok(Cmd::Shutdown(ack)) => {
-                    if dirty {
-                        let fp = self.settings.read().index_fingerprint();
-                        let _ = persist::save_index(&self.paths.index_cache, &self.index.read(), fp);
+                    if dirty || meta_dirty {
+                        self.save_index();
                     }
                     let _ = ack.send(());
                     return;
@@ -662,47 +963,110 @@ impl Engine {
 
             if !pending.is_empty() && (last_event.elapsed() >= Duration::from_millis(250) || first_pending.elapsed() >= Duration::from_secs(2)) {
                 let batch = std::mem::take(&mut pending);
-                let (changed, docs_changed) = self.apply_changes(batch);
-                dirty |= changed;
-                if docs_changed {
+                let applied = self.apply_changes(batch);
+                dirty |= applied.structure;
+                meta_dirty |= applied.meta;
+                if applied.docs {
                     docs_changed_at = Some(Instant::now());
                 }
             }
-            if docs_changed_at.is_some_and(|t| t.elapsed() >= CONTENT_REFRESH_DELAY) && !self.status.lock().content_building {
+            // Documents: wait until edits settle, and rebuild at most every few minutes
+            // (someone saving source files all day must not cause constant rebuilds).
+            if docs_changed_at.is_some_and(|t| t.elapsed() >= CONTENT_REFRESH_DELAY)
+                && last_content_build.is_none_or(|t| t.elapsed() >= CONTENT_MIN_INTERVAL)
+                && !self.status.lock().content_building
+            {
                 docs_changed_at = None;
                 if self.settings.read().index.contents {
+                    last_content_build = Some(Instant::now());
                     self.spawn_content_build();
                 }
             }
-            if dirty && last_save.elapsed() >= Duration::from_secs(120) {
-                let fp = self.settings.read().index_fingerprint();
-                let _ = persist::save_index(&self.paths.index_cache, &self.index.read(), fp);
+            // Save new/removed entries within 2 minutes; times and sizes alone only
+            // every half hour (a growing log file would otherwise rewrite the whole
+            // index every 2 minutes, all day).
+            if (dirty && last_save.elapsed() >= Duration::from_secs(120)) || (meta_dirty && last_save.elapsed() >= Duration::from_secs(1800)) {
+                self.save_index();
                 dirty = false;
+                meta_dirty = false;
                 last_save = Instant::now();
             }
-            if last_drive_check.elapsed() >= Duration::from_secs(10) {
-                last_drive_check = Instant::now();
-                if self.settings.read().index.external {
-                    let now = drives::external_roots();
-                    if now != drives_seen {
-                        drives_seen = now;
-                        need_scan = true;
-                    }
+            if let Ok(now) = drives_rx.try_recv() {
+                if now != drives_seen {
+                    drives_seen = now;
+                    // New roots are walked in full, the rest only where folders changed.
+                    need_scan = Some(need_scan == Some(true));
                 }
-                let idx = self.index.read();
-                if idx.deleted() > 50_000 && idx.deleted() > idx.len() / 4 {
-                    need_scan = true; // compact
+            }
+            if last_compact_check.elapsed() >= Duration::from_secs(10) {
+                last_compact_check = Instant::now();
+                let due = {
+                    let idx = self.index.read();
+                    idx.deleted() > 50_000 && idx.deleted() > idx.len() / 4
+                };
+                if due {
+                    self.compact();
                 }
             }
         }
     }
 
-    fn full_scan(&self, s: &Settings, roots: &[String]) {
+    fn save_index(&self) {
+        let fp = self.settings.read().index_fingerprint();
+        if let Err(e) = persist::save_index(&self.index_cache(), &self.index.read(), fp) {
+            log::warn!("could not save index cache: {e}");
+        }
+    }
+
+    /// Sends the list of external drives whenever it may have changed (every 10 s).
+    fn watch_drives(&self, mut seen: Vec<String>) -> Receiver<Vec<String>> {
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let me = self.me.clone();
+        let _ = std::thread::Builder::new().name("seek-drives".into()).spawn(move || loop {
+            for _ in 0..10 {
+                std::thread::sleep(Duration::from_secs(1));
+                match me.upgrade() {
+                    Some(e) if !e.stopping.load(Ordering::Relaxed) => {}
+                    _ => return,
+                }
+            }
+            let Some(e) = me.upgrade() else { return };
+            if !e.settings.read().index.external {
+                continue;
+            }
+            drop(e);
+            let now = drives::external_roots();
+            if now != seen {
+                seen = now.clone();
+                if tx.try_send(now).is_err() && tx.is_empty() {
+                    return; // receiver gone
+                }
+            }
+        });
+        rx
+    }
+
+    /// Returns false if stopped by shutdown (the old index is kept).
+    fn full_scan(&self, s: &Settings, roots: &[String], full: bool) -> bool {
         let t0 = Instant::now();
+        let started = unix_now();
+        let fp = s.index_fingerprint();
+        let last_start = self.scan_started.load(Ordering::SeqCst);
+        // Quick only when the index came from a scan in this session with the same settings.
+        let prior = (!full && last_start != 0 && self.scan_fingerprint.load(Ordering::SeqCst) == fp && !self.index.read().is_empty())
+            .then(|| walk::Prior::new(&self.index.read(), last_start));
+        let quick = prior.is_some();
         let rules = Rules::new(&s.index.skip, s.index.hidden);
         let progress = AtomicUsize::new(0);
-        let cancel = AtomicBool::new(false);
+        let cancel = &self.scan_cancel;
         let done = AtomicBool::new(false);
+        // Ends the progress thread even if the walk panics (else the scope would wait forever).
+        struct Done<'a>(&'a AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
         self.set_status(|st| st.scanning = true);
         let had_index = !self.index.read().is_empty();
         let nodes: Vec<(String, i64, walk::Node)> = std::thread::scope(|sc| {
@@ -715,19 +1079,27 @@ impl Engine {
                     }
                 }
             });
-            let ctx = walk::WalkCtx { rules: &rules, progress: &progress, cancel: &cancel };
+            let _done = Done(&done);
+            let ctx = walk::WalkCtx { rules: &rules, progress: &progress, cancel };
             let out = self.index_pool.install(|| {
                 roots
                     .par_iter()
                     .map(|r| {
                         let mtime = std::fs::metadata(r).map(|m| system_time_to_unix(m.modified())).unwrap_or(0);
-                        (r.clone(), mtime, walk::walk(r, &ctx))
+                        let node = match &prior {
+                            Some(p) if walk::dir_mtime_reliable(r) => walk::walk_quick(r, p.root(r), &ctx, p),
+                            _ => walk::walk(r, &ctx),
+                        };
+                        (r.clone(), node.mtime.unwrap_or(mtime), node)
                     })
                     .collect()
             });
-            done.store(true, Ordering::Relaxed);
             out
         });
+        if cancel.load(Ordering::SeqCst) {
+            self.set_status(|st| st.scanning = false);
+            return false;
+        }
         let (n, bytes) = nodes.iter().fold((roots.len(), roots.iter().map(|r| r.len()).sum::<usize>()), |(n, b), (_, _, node)| {
             let (a, c) = walk::count(node);
             (n + a, b + c)
@@ -744,76 +1116,115 @@ impl Engine {
             idx.version = cur.version + 1;
             *cur = idx;
         }
+        drop(prior);
+        self.scan_started.store(started, Ordering::SeqCst);
+        self.scan_fingerprint.store(fp, Ordering::SeqCst);
         *self.last.lock() = None;
         let ms = t0.elapsed().as_millis() as u64;
-        log::info!("indexed {n} entries in {ms} ms");
+        log::info!("indexed {n} entries in {ms} ms ({})", if quick { "quick" } else { "full" });
         self.set_status(|st| {
             st.scanning = false;
             st.last_scan_ms = ms;
+            st.last_scan_quick = quick;
         });
         self.refresh_counts();
+        true
     }
 
-    /// Re-check changed paths against the filesystem. Returns (index changed,
-    /// a document the content index reads was added or modified).
-    fn apply_changes(&self, batch: FxHashSet<PathBuf>) -> (bool, bool) {
+    /// Re-check changed paths against the filesystem. Ids are always looked up
+    /// again under the write lock: a full scan may have swapped the index in between
+    /// (this also runs on the UI thread after rename/recycle).
+    fn apply_changes(&self, batch: FxHashSet<PathBuf>) -> Applied {
         let s = self.settings();
         let rules = Rules::new(&s.index.skip, s.index.hidden);
         let mut paths: Vec<String> = batch.into_iter().map(|p| settings::normalize(&p).to_string_lossy().into_owned()).collect();
         paths.sort_by_key(|p| p.matches(['/', '\\']).count()); // parents before children
         paths.dedup();
-        let mut changed = false;
-        let mut docs_changed = false;
+        let mut out = Applied::default();
+        let recent_cutoff = format::start_of_yesterday();
+        // Lowest deleted folder per index version; swept once at the end.
+        let mut sweep: Option<(u64, u32)> = None;
+        let sweep_now = |idx: &mut Index, sweep: &mut Option<(u64, u32)>| {
+            if let Some((v, from)) = sweep.take() {
+                if v == idx.version() || idx.version() > v {
+                    idx.sweep_deleted(from.min(idx.len() as u32));
+                }
+            }
+        };
         for p in paths {
             let md = std::fs::symlink_metadata(&p).ok();
-            let existing = self.index.read().find_path(&p);
+            let mut idx = self.index.write();
+            let existing = idx.find_path(&p);
             match (md, existing) {
                 (None, Some(id)) => {
-                    let mut idx = self.index.write();
                     if !idx.meta(id).is(F_ROOT) {
-                        idx.remove(id);
+                        if let Some(folder) = idx.remove_deferred(id) {
+                            sweep = Some((idx.version(), sweep.map_or(folder, |(_, f)| f.min(folder))));
+                        }
                         idx.bump_version();
-                        changed = true;
+                        out.structure = true;
                     }
                 }
                 (Some(md), Some(id)) => {
-                    let mut idx = self.index.write();
                     let was_dir = idx.meta(id).kind() == Kind::Folder;
                     if was_dir == md.is_dir() {
                         let mtime = system_time_to_unix(md.modified());
-                        if !was_dir && idx.meta(id).mtime != mtime && is_doc(file_name(&p)) {
-                            docs_changed = true;
+                        let size = if was_dir { 0 } else { md.len() };
+                        let old = *idx.meta(id);
+                        if old.mtime != mtime || old.size != size {
+                            if !was_dir && old.mtime != mtime && is_doc(file_name(&p)) {
+                                out.docs = true;
+                            }
+                            idx.set_mtime(id, mtime);
+                            idx.set_size(id, size);
+                            out.meta = true;
+                            // Only "Recent" depends on mtime: a file that just became
+                            // recent must not be missed by a refined search.
+                            if old.mtime < recent_cutoff && mtime >= recent_cutoff {
+                                idx.bump_version();
+                                out.structure = true;
+                            }
                         }
-                        idx.set_mtime(id, mtime);
-                        idx.set_size(id, if was_dir { 0 } else { md.len() });
                     } else {
-                        idx.remove(id);
+                        if let Some(folder) = idx.remove_deferred(id) {
+                            sweep = Some((idx.version(), sweep.map_or(folder, |(_, f)| f.min(folder))));
+                        }
+                        sweep_now(&mut idx, &mut sweep);
                         idx.bump_version();
                         drop(idx);
-                        docs_changed |= self.add_path(&p, &md, &rules) && (md.is_dir() || is_doc(file_name(&p)));
+                        out.docs |= self.add_path(&p, &md, &rules) && (md.is_dir() || is_doc(file_name(&p)));
+                        out.structure = true;
                     }
-                    changed = true;
                 }
                 (Some(md), None) => {
+                    sweep_now(&mut idx, &mut sweep);
+                    drop(idx);
                     if self.add_path(&p, &md, &rules) {
-                        changed = true;
+                        out.structure = true;
                         // A new folder may contain documents too.
-                        docs_changed |= md.is_dir() || is_doc(file_name(&p));
+                        out.docs |= md.is_dir() || is_doc(file_name(&p));
                     }
                 }
                 (None, None) => {}
             }
         }
-        if changed {
+        if sweep.is_some() {
+            sweep_now(&mut self.index.write(), &mut sweep);
+        }
+        if out.structure {
             *self.last.lock() = None;
+        }
+        if out.structure || out.meta {
             self.refresh_counts();
         }
-        (changed, docs_changed)
+        out
     }
 
     fn add_path(&self, p: &str, md: &std::fs::Metadata, rules: &Rules) -> bool {
         let name = file_name(p).to_string();
-        let Some(parent) = self.index.read().find_path(parent_of(p)) else { return false };
+        if self.index.read().find_path(parent_of(p)).is_none() {
+            return false;
+        }
         let hidden = walk::path_is_hidden(p, &name);
         let is_dir = md.is_dir();
         if rules.skip_name(&name, hidden) || (is_dir && rules.skip_dir_path(p)) {
@@ -827,16 +1238,40 @@ impl Engine {
             None
         };
         let mut idx = self.index.write();
-        if idx.find_path(p).is_some() || idx.meta(parent).is(F_DELETED) {
+        // Look the parent up again: the index may have been replaced meanwhile.
+        let Some(parent) = idx.find_path(parent_of(p)) else { return false };
+        if idx.find_path(p).is_some() {
             return false;
         }
         let kind = if is_dir { Kind::Folder } else { Kind::File };
         let id = idx.push_sized(&name, parent, kind, system_time_to_unix(md.modified()), if is_dir { 0 } else { md.len() }, hidden, false);
         if let Some(node) = node {
-            walk::flatten(node, id, &mut idx);
+            // On the index pool's large stacks: very deep trees recurse deeply.
+            let idx = &mut *idx;
+            self.index_pool.install(|| walk::flatten(node, id, idx));
         }
         idx.bump_version();
         true
+    }
+
+    /// Drop deleted entries in memory (no rescan).
+    fn compact(&self) {
+        let fresh = {
+            let idx = self.index.read();
+            let mut c = idx.compacted();
+            c.build_lookup();
+            c.version = idx.version() + 1;
+            c
+        };
+        {
+            let mut cur = self.index.write();
+            if cur.version() + 1 != fresh.version {
+                return; // changed meanwhile; try again next time
+            }
+            *cur = fresh;
+        }
+        *self.last.lock() = None;
+        self.refresh_counts();
     }
 
     fn spawn_content_build(self: &Arc<Self>) {
@@ -865,18 +1300,41 @@ impl Engine {
                 .collect()
         };
         let me = self.clone();
+        let cache = self.content_cache();
+        let out = self.index_dir().join(CONTENT_INDEX_FILE);
+        let worker = self.content_worker.read().clone();
         std::thread::Builder::new()
             .name("seek-content".into())
             .spawn(move || {
                 me.set_status(|s| s.content_building = true);
-                let progress = AtomicUsize::new(0);
                 let t = Instant::now();
-                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| content::build_index(files, &me.paths.content_cache, &cancel, &progress)));
-                let built = built.unwrap_or_else(|_| {
-                    log::error!("building the document index failed; search inside documents is off until the next rescan");
-                    me.set_status(|s| s.content_building = false);
-                    None
-                });
+                let built = match worker {
+                    // Separate process: its memory is gone when it exits.
+                    Some(run) => {
+                        let list = out.with_extension("list");
+                        let ok = content::write_doc_list(&files, &list).is_ok() && {
+                            drop(files);
+                            run(&list, &cache, &out, &cancel)
+                        };
+                        let _ = std::fs::remove_file(&list);
+                        if ok && !cancel.load(Ordering::SeqCst) {
+                            ContentIndex::load(&out)
+                        } else {
+                            if !cancel.load(Ordering::SeqCst) {
+                                log::error!("the document reader process failed; keeping the previous document index");
+                            }
+                            None
+                        }
+                    }
+                    None => {
+                        let progress = AtomicUsize::new(0);
+                        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| content::build_index(files, &cache, &cancel, &progress)));
+                        built.unwrap_or_else(|_| {
+                            log::error!("building the document index failed; search inside documents is off until the next rescan");
+                            None
+                        })
+                    }
+                };
                 if let Some(ci) = built {
                     log::info!("content index: {} documents in {:?}", ci.len(), t.elapsed());
                     // Hold the lock while checking, so a cancel can't slip in between.
@@ -914,6 +1372,13 @@ mod tests {
         std::fs::write(root.join("Finance/2026/Invoice-2026-11.pdf"), b"%PDF").unwrap();
         std::fs::write(root.join("Inventory.xlsx"), b"x").unwrap();
         std::fs::write(root.join("notes.md"), "the quarterly budget for acme").unwrap();
+        // Copies: same name (any case) and size fold into one result; another size does not.
+        for d in ["Copies/a", "Copies/b", "Copies/c"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("Copies/a/Twinfile.txt"), b"same").unwrap();
+        std::fs::write(root.join("Copies/b/twinfile.TXT"), b"same").unwrap();
+        std::fs::write(root.join("Copies/c/Twinfile.txt"), b"different").unwrap();
         let paths = Paths::in_dirs(&tmp.path().join("cfg"), &tmp.path().join("cache"));
         let mut s = Settings::default();
         s.index.roots = vec![root.to_string_lossy().into()];
@@ -922,7 +1387,7 @@ mod tests {
 
         let e = Engine::new(paths.clone());
         e.start();
-        wait_for(&e, |s| !s.scanning && s.indexed >= 5 && s.content_docs >= 1);
+        wait_for(&e, |s| !s.scanning && s.indexed >= 12 && s.content_docs >= 1);
 
         let r = e.search("inv", Scope::All, 50).unwrap();
         let names: Vec<&str> = r.hits.iter().map(|h| h.name.as_str()).collect();
@@ -933,6 +1398,16 @@ mod tests {
         assert_eq!(inv.hl, vec![[0, 3]]);
         assert!(inv.dir.ends_with("2026"));
         assert_eq!(inv.size, 4);
+
+        let r = e.search("twinfile", Scope::All, 50).unwrap();
+        let twins: Vec<&Hit> = r.hits.iter().filter(|h| h.name.eq_ignore_ascii_case("twinfile.txt")).collect();
+        assert_eq!(twins.len(), 2, "{:?}", r.hits);
+        assert_eq!(r.dup_sets, 1);
+        assert_eq!(r.total, 2);
+        let pair = twins.iter().find(|h| h.size == 4).unwrap();
+        assert_eq!(pair.copies.len(), 2);
+        assert_eq!(pair.copies[0].path, pair.path);
+        assert!(twins.iter().find(|h| h.size == 9).unwrap().copies.is_empty());
 
         // Typing more letters refines the previous result set.
         let r = e.search("invoi", Scope::All, 50).unwrap();
@@ -979,6 +1454,35 @@ mod tests {
         assert!(!names("inventory").contains(&"Inventory.xlsx".to_string()));
         e.rename(&renamed, "stockLIST.xlsx").unwrap(); // case only
         assert!(names("stocklist").contains(&"stockLIST.xlsx".to_string()), "{:?}", names("stocklist"));
+
+        // "Re-index now" (quick): finds what changed, keeps the rest.
+        std::fs::create_dir_all(root.join("Quick/inner")).unwrap();
+        std::fs::write(root.join("Quick/inner/quickfind-zz.txt"), b"x").unwrap();
+        e.request_rescan(false);
+        let t = Instant::now();
+        loop {
+            let st = e.status();
+            if !st.scanning && st.last_scan_quick && names("quickfind").contains(&"quickfind-zz.txt".to_string()) {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(15), "quick re-index never finished: {st:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(names("invoice").contains(&"Invoice-2026-11.pdf".to_string()));
+
+        // "Store index in": the cache files move to the new folder; a relative path is refused.
+        let old_dir = e.index_dir();
+        assert!(old_dir.join(INDEX_FILE).is_file());
+        let moved = tmp.path().join("moved-index");
+        let mut s2 = e.settings();
+        s2.index.dir = "relative/dir".into();
+        assert!(e.update_settings(s2.clone()).is_err());
+        assert_eq!(e.index_dir(), old_dir);
+        s2.index.dir = moved.to_string_lossy().into();
+        e.update_settings(s2).unwrap();
+        assert_eq!(e.index_dir(), moved);
+        assert!(moved.join(INDEX_FILE).is_file() && !old_dir.join(INDEX_FILE).exists());
+        assert!(names("invoice").contains(&"Invoice-2026-11.pdf".to_string()), "search still works after the move");
 
         // Details / preview pane.
         let d = e.details(&inv.path, Kind::File);

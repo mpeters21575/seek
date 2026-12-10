@@ -4,13 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-pub const ACCENTS: [(&str, &str); 5] = [
-    ("Amber", "#f2b35a"),
-    ("Sky", "#8fc3ff"),
-    ("Mint", "#7fd6a8"),
-    ("Rose", "#f29bb3"),
-    ("Lilac", "#b9a2f5"),
-];
+pub const ACCENTS: [(&str, &str); 5] = [("Amber", "#f2b35a"), ("Sky", "#8fc3ff"), ("Mint", "#7fd6a8"), ("Rose", "#f29bb3"), ("Lilac", "#b9a2f5")];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -28,6 +22,13 @@ pub struct Settings {
     pub clear_on_close: bool,
     /// Result grouping: `none` | `folder` | `type` | `size`.
     pub group: String,
+    /// Logo: launcher header, tray and window icon (PNG or ICO, copied next to
+    /// settings.toml); empty = Seek's own.
+    pub icon: String,
+    /// Name in the launcher header; empty = "Seek".
+    pub brand_name: String,
+    /// Last colour chosen with the custom swatch (kept when a preset accent is picked); empty = none.
+    pub custom_accent: String,
     pub index: IndexSettings,
 }
 
@@ -45,6 +46,8 @@ pub struct IndexSettings {
     pub hidden: bool,
     /// Every drive other than the system drive, plus removable and network drives.
     pub external: bool,
+    /// Folder for the index caches; empty = the default (`%LOCALAPPDATA%\SeekIndex`).
+    pub dir: String,
 }
 
 impl Default for Settings {
@@ -59,6 +62,9 @@ impl Default for Settings {
             preview: true,
             clear_on_close: false,
             group: "none".into(),
+            icon: String::new(),
+            brand_name: String::new(),
+            custom_accent: String::new(),
             index: IndexSettings::default(),
         }
     }
@@ -66,13 +72,20 @@ impl Default for Settings {
 
 impl Default for IndexSettings {
     fn default() -> Self {
-        let temp = if cfg!(windows) { "~/AppData/Local/Temp" } else if cfg!(target_os = "macos") { "~/Library/Caches" } else { "~/.cache" };
+        let temp = if cfg!(windows) {
+            "~/AppData/Local/Temp"
+        } else if cfg!(target_os = "macos") {
+            "~/Library/Caches"
+        } else {
+            "~/.cache"
+        };
         IndexSettings {
             roots: vec!["~".into()],
             skip: vec!["node_modules".into(), ".git".into(), "bin/obj".into(), temp.into(), "*.tmp".into()],
             contents: true,
             hidden: false,
             external: true,
+            dir: String::new(),
         }
     }
 }
@@ -110,9 +123,16 @@ impl Settings {
         if !matches!(self.density.as_str(), "compact" | "comfortable" | "roomy") {
             self.density = "comfortable".into();
         }
-        let hex = self.accent.trim_start_matches('#');
-        if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        if !valid_hex(&self.accent) {
             self.accent = "#f2b35a".into();
+        }
+        if !valid_hex(&self.custom_accent) {
+            self.custom_accent.clear();
+        }
+        self.brand_name = self.brand_name.trim().chars().take(60).collect();
+        self.index.dir = self.index.dir.trim().to_string();
+        if !self.icon.is_empty() && !Path::new(&self.icon).is_file() {
+            self.icon.clear();
         }
         if self.hotkey.is_empty() {
             self.hotkey = Settings::default().hotkey;
@@ -145,11 +165,7 @@ impl Paths {
     /// (not `%LOCALAPPDATA%\Seek`: that is where the installer puts the program).
     /// macOS/Linux: `~/.config/seek/settings.toml`, cache in the OS cache folder.
     pub fn detect() -> Paths {
-        let config = if cfg!(windows) {
-            dirs::config_dir().unwrap_or_else(home).join("Seek")
-        } else {
-            home().join(".config").join("seek")
-        };
+        let config = if cfg!(windows) { dirs::config_dir().unwrap_or_else(home).join("Seek") } else { home().join(".config").join("seek") };
         let cache_name = if cfg!(windows) { "SeekIndex" } else { "Seek" };
         let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join(cache_name);
         Paths::in_dirs(&config, &cache)
@@ -170,13 +186,14 @@ pub fn home() -> PathBuf {
 }
 
 /// `~` and `~/x` → absolute path, using the OS separator.
+fn valid_hex(c: &str) -> bool {
+    let hex = c.strip_prefix('#').unwrap_or("");
+    hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 pub fn expand(p: &str) -> PathBuf {
     let p = p.trim();
-    let rest = if p == "~" {
-        Some("")
-    } else {
-        p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\"))
-    };
+    let rest = if p == "~" { Some("") } else { p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) };
     let path = match rest {
         Some(r) => home().join(r),
         None => PathBuf::from(p),

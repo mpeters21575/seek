@@ -18,6 +18,7 @@ notify = "6"
 dirs = "5"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
 pdf-extract = "0.7"
 lopdf = { version = "0.34", default-features = false, features = ["nom_parser"] }
 crossbeam-channel = "0.5"
@@ -36,3 +37,4 @@ windows-sys = { version = "0.59", features = [
 
 [dev-dependencies]
 tempfile = "3"
+mimalloc = { version = "0.1", default-features = false }

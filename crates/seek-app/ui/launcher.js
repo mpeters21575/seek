@@ -16,11 +16,16 @@
   let rawHits = []; // in rank order, as the engine returned them
   let hits = []; // in display order (grouped); `sel` indexes this
   let heads = []; // group headers: { at, label, n }
-  let navMode = false; // moved through results with the keyboard: Space opens Quick Look
+  let navMode = false; // moved through results with the keyboard: Del moves to the bin
   let qlOpen = false;
+  // Quick Look was opened by Space while typing: typing a letter closes it again and the
+  // space goes into the query, so multi-word queries ("finance inv") still type normally.
+  let qlFromTyping = false;
   let qlSeq = 0;
+  let qlTimer = 0;
   let qlPath = null; // file currently shown in Quick Look
   let total = 0;
+  let dupSets = 0; // results that stand for several copies of one file
   let platform = 'windows';
   let keepAfterRun = null; // path to keep selected after the next search (rename)
   let sel = 0;
@@ -155,6 +160,7 @@
       closeQuickLook();
       rawHits = hits = heads = [];
       total = 0;
+      dupSets = 0;
       sel = 0;
       render();
       return;
@@ -169,6 +175,7 @@
     if (!r || my !== seq) return; // superseded by a newer keystroke
     rawHits = r.hits;
     total = r.total;
+    dupSets = r.dup_sets || 0;
     arrange(keepAfterRun ?? (qlOpen && hits[sel] ? hits[sel].path : null));
     keepAfterRun = null;
     render();
@@ -179,7 +186,7 @@
   }
 
   function setCount() {
-    countEl.textContent = fmt(total) + (total === 1 ? ' match' : ' matches');
+    countEl.textContent = fmt(total) + (total === 1 ? ' match' : ' matches') + (dupSets ? ` · ${fmt(dupSets)} duplicate ${dupSets === 1 ? 'set' : 'sets'}` : '');
   }
 
   function render(resetScroll = true) {
@@ -199,8 +206,9 @@
         next++;
       }
       frag.appendChild(rowEl(h, i));
+      if (h.copies) frag.appendChild(copiesEl(h, i));
     });
-    for (const r of results.querySelectorAll('.row, .group-head')) r.remove();
+    for (const r of results.querySelectorAll('.row, .group-head, .copies')) r.remove();
     results.appendChild(frag);
     if (resetScroll) results.scrollTop = 0;
     if (hits.length) scrollToSel();
@@ -211,11 +219,13 @@
     }
   }
 
-  const icons = {
-    folder: $('icon-folder').content,
-    file: $('icon-file').content,
-    app: $('icon-app').content,
-  };
+  // File-type icons (fileicons.js): one cloned <svg><use> per row.
+  const iconFor = (kind, name) => window.SeekIcons.svgFor(kind, name);
+  function iconBox(el, h) {
+    el.className = 'icon ' + h.kind + ' f-' + window.SeekIcons.lookup(h.kind, h.name).family;
+    el.replaceChildren(iconFor(h.kind, h.name));
+    return el;
+  }
 
   function span(cls, text) {
     const s = document.createElement('span');
@@ -249,16 +259,56 @@
     b.dataset.i = i;
     b.setAttribute('role', 'option');
     b.setAttribute('aria-selected', String(i === sel));
-    const ic = span('icon ' + h.kind);
-    ic.appendChild(icons[h.kind].cloneNode(true));
+    const ic = iconBox(span('icon'), h);
     const txt = span('txt');
     const nm = span('name');
     appendHighlighted(nm, h.name, h.hl);
     const dir = span('dir', h.dir);
     if (h.content) dir.appendChild(span('in-text', ' · text match'));
     txt.append(nm, dir);
-    b.append(ic, txt, span('ext', h.ext));
+    b.append(ic, txt);
+    if (h.copies) {
+      const dup = span('dup');
+      dup.append(copyIcon(), `${h.copies.length} copies`);
+      dup.title = `${h.copies.length} files with this name and size`;
+      b.appendChild(dup);
+    }
+    b.append(span('ext', h.ext));
     return b;
+  }
+
+  function copyIcon() {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const r = document.createElementNS(NS, 'rect');
+    for (const [k, v] of Object.entries({ x: 8, y: 8, width: 12, height: 13, rx: 2 })) r.setAttribute(k, v);
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', 'M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h2');
+    svg.append(r, path);
+    return svg;
+  }
+
+  // Where the other copies are: shown under the selected row. Double-click opens one.
+  function copiesEl(h, i) {
+    const box = document.createElement('div');
+    box.className = 'copies';
+    box.dataset.i = i;
+    box.hidden = i !== sel;
+    for (const c of h.copies) {
+      const line = document.createElement('div');
+      line.className = 'copy';
+      line.dataset.path = c.path;
+      line.title = c.path + '\nDouble-click to open, Ctrl+double-click to show in folder';
+      line.append(span('d', c.dir), span('m', c.modified));
+      box.appendChild(line);
+    }
+    return box;
+  }
+
+  function showCopies() {
+    for (const c of results.querySelectorAll('.copies')) c.hidden = Number(c.dataset.i) !== sel;
   }
 
   // ── selection & preview pane ──────────────────────────────────
@@ -272,9 +322,10 @@
     sel = i;
     rows[sel]?.classList.add('on');
     rows[sel]?.setAttribute('aria-selected', 'true');
+    showCopies();
     scrollToSel();
     showSelection();
-    if (qlOpen) loadQuickLook();
+    if (qlOpen) scheduleQuickLook();
   }
 
   function scrollToSel() {
@@ -283,6 +334,8 @@
     // Keep the group header in view when selecting the first item of a group.
     const prev = row.previousElementSibling;
     (prev && prev.classList.contains('group-head') ? prev : row).scrollIntoView({ block: 'nearest' });
+    const next = row.nextElementSibling;
+    if (next && next.classList.contains('copies') && !next.hidden) next.scrollIntoView({ block: 'nearest' });
     row.scrollIntoView({ block: 'nearest' });
   }
 
@@ -308,7 +361,7 @@
       for (const c of p.children) {
         const li = document.createElement('li');
         if (c.folder) li.className = 'folder';
-        li.appendChild((c.folder ? icons.folder : icons.file).cloneNode(true));
+        li.appendChild(iconFor(c.folder ? 'folder' : 'file', c.name));
         li.append(c.name);
         ul.appendChild(li);
       }
@@ -330,6 +383,18 @@
     $('sel-name').textContent = h.name;
     $('sel-dir').textContent = h.dir || h.path;
     $('sel-kind').textContent = KIND[h.kind];
+    $('sel-path').textContent = h.path;
+    $('sel-path').title = h.path;
+    const dups = $('sel-copies');
+    dups.hidden = !h.copies;
+    if (h.copies) {
+      $('sel-copies-n').textContent = `${h.copies.length} copies found`;
+      $('sel-copies-list').replaceChildren(...h.copies.map((c) => {
+        const d = span('', c.dir);
+        d.title = c.path;
+        return d;
+      }));
+    }
     const cached = detailCache.get(h.path);
     if (cached) {
       applyDetails(h, cached);
@@ -368,8 +433,9 @@
   const qlBody = $('ql-body');
   const qlNote = $('ql-note');
 
-  function openQuickLook() {
+  function openQuickLook(fromTyping = false) {
     if (!hits[sel]) return;
+    qlFromTyping = fromTyping;
     qlOpen = true;
     ql.hidden = false;
     loadQuickLook();
@@ -377,7 +443,9 @@
 
   function closeQuickLook() {
     if (!qlOpen) return;
+    clearTimeout(qlTimer);
     qlOpen = false;
+    qlFromTyping = false;
     qlPath = null;
     qlSeq++;
     ql.hidden = true;
@@ -391,15 +459,28 @@
   }
 
   function qlHeader(h, d) {
-    const icon = $('ql-icon');
-    icon.className = 'icon ' + h.kind;
-    icon.replaceChildren(icons[h.kind].cloneNode(true));
+    iconBox($('ql-icon'), h);
     $('ql-name').textContent = h.name;
     $('ql-dir').textContent = h.dir || h.path;
     $('ql-meta').textContent = d ? [d.size, d.modified].filter((x) => x && x !== '—').join(' · ') : '';
   }
 
+  // Arrow-key repeats with Quick Look open: show the name at once, load the file
+  // only once the selection rests (each load may read megabytes).
+  function scheduleQuickLook() {
+    clearTimeout(qlTimer);
+    const h = hits[sel];
+    if (!h) return;
+    qlSeq++; // anything still loading is stale now
+    qlPath = h.path;
+    qlHeader(h, detailCache.get(h.path));
+    qlBody.replaceChildren();
+    setQlNote('');
+    qlTimer = setTimeout(loadQuickLook, 60);
+  }
+
   async function loadQuickLook() {
+    clearTimeout(qlTimer);
     const h = hits[sel];
     if (!h) return;
     const my = ++qlSeq;
@@ -411,6 +492,10 @@
       invoke('quick_look', { path: h.path, kind: h.kind }).catch(() => ({ type: 'none', badge: '—' })),
       detailCache.get(h.path) || invoke('details', { path: h.path, kind: h.kind }).catch(() => null),
     ]);
+    if (d && !d.stale && !detailCache.has(h.path)) {
+      detailCache.set(h.path, d);
+      if (detailCache.size > 64) detailCache.delete(detailCache.keys().next().value);
+    }
     if (my !== qlSeq || !qlOpen) return;
     if (d) qlHeader(h, d);
     renderQuickLook(h, q);
@@ -469,7 +554,7 @@
         for (const c of q.children) {
           const li = document.createElement('li');
           if (c.folder) li.className = 'folder';
-          li.append((c.folder ? icons.folder : icons.file).cloneNode(true), span('nm', c.name), span('sz', c.size));
+          li.append(iconFor(c.folder ? 'folder' : 'file', c.name), span('nm', c.name), span('sz', c.size));
           ul.appendChild(li);
         }
         if (!q.children.length) {
@@ -841,8 +926,12 @@
         if (e.shiftKey) break;
         e.preventDefault(); closeQuickLook(); return true;
       case 'Escape': e.preventDefault(); closeQuickLook(); return true;
-      case 'ArrowDown': e.preventDefault(); select(sel + 1); return true;
-      case 'ArrowUp': e.preventDefault(); select(sel - 1); return true;
+      case 'ArrowDown': e.preventDefault(); qlFromTyping = false; navMode = true; select(sel + 1); return true;
+      case 'ArrowUp': e.preventDefault(); qlFromTyping = false; navMode = true; select(sel - 1); return true;
+      case 'Backspace':
+        // Space then Backspace: the space was never typed, just close Quick Look.
+        if (qlFromTyping) { e.preventDefault(); closeQuickLook(); return true; }
+        break;
       case 'PageDown': e.preventDefault(); qlBody.scrollBy({ top: qlBody.clientHeight * 0.85 }); return true;
       case 'PageUp': e.preventDefault(); qlBody.scrollBy({ top: -qlBody.clientHeight * 0.85 }); return true;
       case 'Home': e.preventDefault(); qlBody.scrollTop = 0; return true;
@@ -851,8 +940,11 @@
     }
     // Typing goes back to the search box.
     if (plain && e.key.length === 1) {
+      const typing = qlFromTyping;
       closeQuickLook();
       navMode = false;
+      // The Space that opened Quick Look was a space in the query after all.
+      if (typing) input.setRangeText(' ', input.selectionStart, input.selectionEnd, 'end');
     }
     return false;
   }
@@ -877,9 +969,10 @@
       recycleSel();
       return;
     }
-    if (e.key === ' ' && navMode && hits.length && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    // Space: Quick Look on the selected result, the first one included. Shift + Space types a space.
+    if (e.key === ' ' && hits.length && input.value.trim() && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
-      openQuickLook();
+      openQuickLook(!navMode);
       return;
     }
     switch (e.key) {
@@ -925,7 +1018,17 @@
       select(Number(row.dataset.i));
     }
   });
-  results.addEventListener('dblclick', (e) => {
+  results.addEventListener('dblclick', async (e) => {
+    const copy = e.target.closest('.copy');
+    if (copy) {
+      const h = hits[sel];
+      try {
+        await invoke('open_item', { path: copy.dataset.path, name: h.name, kind: h.kind, reveal: e.ctrlKey || e.metaKey });
+      } catch (err) {
+        flash(String(err).slice(0, 40));
+      }
+      return;
+    }
     const row = e.target.closest('.row');
     if (row) {
       select(Number(row.dataset.i));
@@ -957,12 +1060,31 @@
       sel = 0;
       scope = 'all';
       renderScopes();
+      run(); // drop the old rows too, so they can't flash on the next show
     }
     detailCache.clear();
   });
+  // Brand header: company name and logo from Settings → Branding.
+  let brandIcon = null;
+  async function renderBrand() {
+    const name = (settings && settings.brand_name) || 'Seek';
+    $('brand-name').textContent = name;
+    $('brand-initial').textContent = Array.from(name.trim())[0]?.toUpperCase() || 'S';
+    const icon = (settings && settings.icon) || '';
+    if (icon === brandIcon) return;
+    brandIcon = icon;
+    const data = icon ? await invoke('icon_data').catch(() => null) : null;
+    if (brandIcon !== icon) return;
+    $('brand-img').hidden = !data;
+    $('brand-initial').hidden = !!data;
+    $('brand-logo').classList.toggle('has-img', !!data);
+    if (data) $('brand-img').src = data;
+  }
+
   listen('seek://settings', (e) => {
     settings = e.payload;
     SeekTheme.apply(settings);
+    renderBrand();
     renderGroupSwitch();
     detailCache.clear();
     run();
@@ -982,6 +1104,7 @@
     status = s.status;
     platform = s.platform || platform;
     SeekTheme.apply(settings);
+    renderBrand();
     renderGroupSwitch();
     if (mock && !input.value) input.value = 'inv'; // the design's example state
     run();

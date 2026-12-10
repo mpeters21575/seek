@@ -50,10 +50,21 @@
         <span class="label">Always skip</span>
         <div class="wrap" id="skips"></div>
       </div>
+      <div class="group">
+        <label class="label" for="index-path">Store index in</label>
+        <div class="field-row">
+          <input id="index-path" class="seek-field" type="text" spellcheck="false" autocomplete="off">
+          <button type="button" class="btn-reset" id="reset-index" hidden>Reset</button>
+        </div>
+        <span class="field-hint" id="index-hint">Moving it moves the index files there; nothing is re-read. <a href="#" class="link" id="open-index">Open folder</a></span>
+      </div>
       <div class="toggles" id="index-opts"></div>
       <div class="foot">
         <div class="stats" id="stats"></div>
-        <button type="button" class="reindex" id="reindex">Re-index now</button>
+        <div class="reindex-box">
+          <button type="button" class="reindex" id="reindex" title="Lists only folders that changed since the last scan">Re-index now</button>
+          <a href="#" class="link" id="full-reindex" title="Lists every folder again, also re-reading sizes and dates of unchanged files">Full rebuild</a>
+        </div>
       </div>
     </section>
 
@@ -70,6 +81,18 @@
       <div class="group">
         <span class="label">Density</span>
         <div class="seg" id="densities"></div>
+      </div>
+      <div class="group">
+        <span class="label">Branding</span>
+        <div class="brand-row">
+          <button type="button" class="logo-slot" id="pick-icon" title="Choose a logo (PNG or ICO). Also used for the tray and window icon.">
+            <img id="icon-img" alt="" hidden><span id="icon-default">Logo</span>
+          </button>
+          <label for="brand-name" class="sr-only">Company name</label>
+          <input id="brand-name" class="seek-field brand-name" type="text" placeholder="Company name" spellcheck="false" autocomplete="off" maxlength="60">
+          <button type="button" class="btn-reset" id="reset-icon" hidden title="Use Seek's own logo">Reset</button>
+        </div>
+        <span class="icon-error" id="icon-error" role="alert"></span>
       </div>
       <div class="group">
         <span class="label">Preview</span>
