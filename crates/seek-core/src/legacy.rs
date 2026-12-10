@@ -69,7 +69,7 @@ fn read_stream(cf: &mut cfb::CompoundFile<std::fs::File>, name: &str) -> Option<
 }
 
 fn utf16(b: &[u8]) -> String {
-    let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let u: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     String::from_utf16_lossy(&u)
 }
 
@@ -152,7 +152,7 @@ fn doc_text(wd: &[u8], mut stream: impl FnMut(&str) -> Option<Vec<u8>>) -> Optio
             text.extend(bytes.iter().enumerate().map(|(i, &b)| (crate::content::cp1252(b), off + i as u32)));
         } else {
             let Some(bytes) = wd.get(fc as usize..(fc as usize).saturating_add(count * 2)) else { continue };
-            let units = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+            let units = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c));
             let mut at = fc;
             for c in char::decode_utf16(units) {
                 let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
