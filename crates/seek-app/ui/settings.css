@@ -174,6 +174,24 @@ h2 { margin: 0; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 16px
 }
 .tip[hidden] { display: none; }
 
+/* Updates & about */
+.ver { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 0 8px; }
+.ver-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ver-name { font-size: 13px; color: #ece9e2; font-family: 'JetBrains Mono', monospace; }
+.ver-status { font-size: 11px; color: #8f8b82; }
+.ver-status.ok { color: #7fd6a8; }
+.ver-status.new { color: var(--accent); }
+.ver-status.error { color: #f29bb3; }
+.ver-status .link { margin-left: 6px; }
+.reindex.primary { border-color: var(--accent); background: var(--accent); color: #1b1a17; font-weight: 600; }
+.reindex.primary:hover { color: #1b1a17; filter: brightness(1.08); }
+.about { margin: 10px 0 0; padding-top: 12px; border-top: 1px solid #2c2a25; font-size: 12px; color: #8f8b82; line-height: 1.6; }
+
+/* The third column holds two cards: let the page grow and scroll rather than clip a card. */
+.page { height: auto; }
+.card { overflow: visible; }
+.about-card { flex-shrink: 0; }
+
 /* Narrow windows: fewer columns instead of a squeezed page. */
 @media (max-width: 1060px) {
   .page { height: auto; }

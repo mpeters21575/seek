@@ -154,6 +154,20 @@
         return null;
       }
       case 'just_updated': return false;
+      case 'get_update_status': {
+        const qs = new URLSearchParams(location.search);
+        return {
+          version: state.version, disabled: !!qs.get('disabled'), checking: false, installing: false,
+          checkedSecsAgo: qs.get('fresh') ? null : 1260,
+          available: qs.get('update') ? { version: '0.7.0', url: '#', canInstall: true } : null,
+          error: qs.get('offline') ? 'could not reach GitHub: Connection refused' : null,
+        };
+      }
+      case 'check_updates_now': {
+        await new Promise((r) => setTimeout(r, 600));
+        return { version: state.version, disabled: false, checking: false, installing: false, checkedSecsAgo: 0, available: null, error: null };
+      }
+      case 'open_link': return null;
       case 'copy_path': return null;
       case 'open_with': return null;
       case 'rename_item': {
