@@ -5,6 +5,23 @@
   let st = null; // { settings, settingsFile, status, platform, autostart }
   let recording = false;
   let hint = null;
+  // Start-up toggle requests: whole-state replies (get_state, set_settings) that were
+  // requested before the latest toggle, or while one is in flight, must not overwrite it.
+  let autostartSeq = 0;
+  let autostartPending = 0;
+
+  /** Take a whole-state reply, keeping our autostart value if the reply may be stale. */
+  function adopt(view, seqAtRequest) {
+    const keep = autostartPending > 0 || seqAtRequest !== autostartSeq;
+    const autostart = st ? st.autostart : view.autostart;
+    st = { ...st, ...view };
+    if (keep) st.autostart = autostart;
+  }
+
+  function showSaved() {
+    $('saved').className = 'saved';
+    $('saved').textContent = 'Saved instantly to ' + st.settingsFile;
+  }
 
   const PRESETS = [['Ctrl', 'Space'], ['Alt', 'Space'], ['Ctrl', 'Shift', 'F'], ['Ctrl', 'Ctrl']];
   const BEHAVIOR = [
@@ -34,15 +51,14 @@
     patch(next);
     st.settings = next; // optimistic, so the UI responds instantly
     render();
+    const seqAtRequest = autostartSeq;
     try {
-      const view = await invoke('set_settings', { settings: next });
-      st = { ...st, ...view };
-      $('saved').className = 'saved';
-      $('saved').textContent = 'Saved instantly to ' + st.settingsFile;
+      adopt(await invoke('set_settings', { settings: next }), seqAtRequest);
+      showSaved();
       hint = null;
     } catch (e) {
-      const fresh = await invoke('get_state');
-      st = fresh;
+      const seqAtRefresh = autostartSeq;
+      adopt(await invoke('get_state'), seqAtRefresh);
       hint = String(e);
     }
     render();
@@ -151,14 +167,20 @@
   // Start at login lives in the OS start-up list, not in settings.toml.
   async function flipAutostart() {
     const want = !st.autostart;
+    const my = ++autostartSeq;
+    autostartPending++;
     st.autostart = want; // optimistic
     render();
     try {
-      st.autostart = await invoke('set_autostart', { enabled: want });
+      const actual = await invoke('set_autostart', { enabled: want });
+      if (my === autostartSeq) st.autostart = actual;
+      showSaved(); // clears an earlier start-up error
     } catch (e) {
-      st.autostart = !want;
+      if (my === autostartSeq) st.autostart = !want;
       $('saved').className = 'saved error';
       $('saved').textContent = String(e);
+    } finally {
+      autostartPending--;
     }
     render();
   }
@@ -225,8 +247,9 @@
   // Task Manager → Startup apps can change start-up while Settings is open.
   window.addEventListener('focus', async () => {
     if (!st) return;
+    const seqAtRequest = autostartSeq;
     const fresh = await invoke('get_state');
-    if (fresh.autostart !== st.autostart) {
+    if (autostartPending === 0 && seqAtRequest === autostartSeq && fresh.autostart !== st.autostart) {
       st.autostart = fresh.autostart;
       render();
     }

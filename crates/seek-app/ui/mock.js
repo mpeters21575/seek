@@ -91,7 +91,17 @@
         emit('seek://settings', state.settings);
         return structuredClone(state);
       }
-      case 'set_autostart': state.autostart = args.enabled; return state.autostart;
+      case 'set_autostart': {
+        // Preview-only test switches: ?slowAutostart=ms delays the reply, ?failAutostart=1 fails the first call.
+        const qs = new URLSearchParams(location.search);
+        await new Promise((r) => setTimeout(r, Number(qs.get('slowAutostart') || 0)));
+        if (qs.get('failAutostart') && !state.failedOnce) {
+          state.failedOnce = true;
+          throw 'Could not change start-up setting: Access is denied. (os error 5)';
+        }
+        state.autostart = args.enabled;
+        return state.autostart;
+      }
       case 'pick_folder': return '~\\Music';
       case 'copy_path': return null;
       case 'open_settings': location.href = 'settings.html'; return null;
