@@ -143,11 +143,15 @@ fn open_settings_window(app: &AppHandle) {
         .inner_size(1280.0, 800.0)
         .min_inner_size(1080.0, 720.0)
         .center()
-        .theme(Some(tauri::Theme::Dark))
         .background_color(tauri::window::Color(0x12, 0x11, 0x0f, 0xff))
         .build();
     match built {
         Ok(w) => {
+            // Dark title bar for the (always dark) settings page. Set it on the native window
+            // only: the builder's `.theme()` also sets WebView2's profile-wide
+            // PreferredColorScheme, which every webview shares, so the launcher's
+            // "Follow system" theme would be stuck on dark once Settings had been opened.
+            let _ = w.set_theme(Some(tauri::Theme::Dark));
             if let Some(icon) = custom_icon(app) {
                 let _ = w.set_icon(icon);
             }

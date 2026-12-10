@@ -304,6 +304,11 @@
     save((n) => (n.icon = ''));
   });
 
+  // Keep the "Follow system" preview in step when the OS switches light/dark.
+  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+    if (st && st.settings.theme === 'system') render();
+  });
+
   // Start at login lives in the OS start-up list, not in settings.toml.
   async function flipAutostart() {
     const want = !st.autostart;
