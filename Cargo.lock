@@ -3468,6 +3468,7 @@ dependencies = [
  "mimalloc",
  "parking_lot",
  "percent-encoding",
+ "png",
  "seek-core",
  "serde",
  "serde_json",
