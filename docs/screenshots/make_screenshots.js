@@ -15,7 +15,7 @@ const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
  const only=process.argv[2];
  const run=(n)=>!only||only.split(',').includes(n);
  if(run('search')){const p=await page('index.html');await type(p,'inv');await p.screenshot({path:OUT('search.jpg'),type:'jpeg',quality:90});}
- if(run('status')){const p=await page('index.html?indexing=1&update=1');await type(p,'inv');await p.screenshot({path:OUT('status.jpg'),type:'jpeg',quality:90});}
+ if(run('status')){const p=await page('index.html?indexing=1&update=1');await type(p,'inv');const r=await p.$eval('.panel',e=>{const b=e.getBoundingClientRect();return {x:b.x-24,y:b.y-24,width:b.width+48,height:226};});await p.screenshot({path:OUT('status.jpg'),type:'jpeg',quality:90,clip:r});}
  if(run('quick')){const p=await page('index.html');await type(p,'template');await p.keyboard.press('ArrowDown');await p.keyboard.press('ArrowUp');await wait(200);await p.keyboard.press('Space');await wait(800);await p.screenshot({path:OUT('quick-look.jpg'),type:'jpeg',quality:90});}
  if(run('legacy')){const p=await page('index.html');await type(p,'budget 1998');await p.keyboard.press('ArrowDown');await p.keyboard.press('ArrowUp');await wait(200);await p.keyboard.press('Space');await wait(800);await p.screenshot({path:OUT('old-office.jpg'),type:'jpeg',quality:90});}
  if(run('actions')){const p=await page('index.html');await type(p,'in');await p.keyboard.press('Control+g');await p.keyboard.press('Control+g');await wait(300);await p.keyboard.press('ArrowDown');await p.keyboard.press('ArrowDown');await wait(300);await p.keyboard.press('Shift+F10');await wait(400);await p.screenshot({path:OUT('actions.jpg'),type:'jpeg',quality:90});}

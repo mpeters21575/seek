@@ -80,31 +80,30 @@ and it has a switch.
 
 <sub><b>QUICK LOOK.</b> Move to a result and press Space. A Word document, laid out by Seek itself: headings, a table, bullets.</sub>
 
-<table>
-<tr>
-<td width="50%" valign="top">
-<img src="docs/screenshots/status.jpg" alt="Launcher header showing &quot;Indexing... 128,442 items&quot; and an &quot;Update to Seek 0.7.0&quot; button"><br>
+<p align="center">
+  <img src="docs/screenshots/status.jpg" alt="Launcher header showing &quot;Indexing... 128,442 items&quot; and an &quot;Update to Seek 0.7.0&quot; button">
+</p>
+
 <sub><b>THE HEADER.</b> The indexer says what it is doing, and a new version shows up as one button. The version number is sample data.</sub>
-</td>
-<td width="50%" valign="top">
-<img src="docs/screenshots/old-office.jpg" alt="Quick Look showing an Excel 97-2003 spreadsheet, Budget 1998.xls, as a grid with column letters"><br>
-<sub><b>FROM THE ARCHIVE.</b> A <code>.xls</code> from 1998, read without Office: every sheet as a grid, percentages as Excel shows them.</sub>
-</td>
-</tr>
-</table>
 
 <table>
 <tr>
 <td width="50%" valign="top">
+<img src="docs/screenshots/old-office.jpg" alt="Quick Look showing an Excel 97-2003 spreadsheet, Budget 1998.xls, as a grid with column letters"><br>
+<sub><b>FROM THE ARCHIVE.</b> A <code>.xls</code> from 1998, read without Office: every sheet as a grid, percentages as Excel shows them.</sub>
+</td>
+<td width="50%" valign="top">
 <img src="docs/screenshots/actions.jpg" alt="Actions menu with results grouped by type"><br>
 <sub><b>ACTIONS.</b> Shift + F10 or right-click; here with results grouped by type.</sub>
 </td>
-<td width="50%" valign="top">
-<img src="docs/screenshots/light.jpg" alt="Light theme: &quot;invoice&quot; with a duplicate set expanded"><br>
-<sub><b>DAYLIGHT.</b> The light theme, with a duplicate set opened to show every copy.</sub>
-</td>
 </tr>
 </table>
+
+<p align="center">
+  <img src="docs/screenshots/light.jpg" alt="Light theme: &quot;invoice&quot; with a duplicate set expanded">
+</p>
+
+<sub><b>DAYLIGHT.</b> The light theme, with a duplicate set opened to show every copy.</sub>
 
 <p align="center">
   <img src="docs/screenshots/settings.jpg" alt="Settings: hotkey, behaviour, what to index, look and feel, branding">
