@@ -51,19 +51,12 @@ pub fn join(dir: &str, name: &str) -> String {
 pub fn walk(dir: &str, ctx: &WalkCtx) -> Node {
     let mut entries = Vec::new();
     list_dir(dir, &mut entries);
-    entries.retain(|e| {
-        !ctx.rules.skip_name(&e.name, e.hidden) && !(e.is_dir && ctx.rules.skip_dir_path(&join(dir, &e.name)))
-    });
+    entries.retain(|e| !ctx.rules.skip_name(&e.name, e.hidden) && !(e.is_dir && ctx.rules.skip_dir_path(&join(dir, &e.name))));
     ctx.progress.fetch_add(entries.len(), Ordering::Relaxed);
     if ctx.cancel.load(Ordering::Relaxed) {
         return Node { entries, children: Vec::new(), mtime: None };
     }
-    let subdirs: Vec<(u32, String)> = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.is_dir && !e.link)
-        .map(|(i, e)| (i as u32, join(dir, &e.name)))
-        .collect();
+    let subdirs: Vec<(u32, String)> = entries.iter().enumerate().filter(|(_, e)| e.is_dir && !e.link).map(|(i, e)| (i as u32, join(dir, &e.name))).collect();
     let children = subdirs.into_par_iter().map(|(i, p)| (i, walk(&p, ctx))).collect();
     Node { entries, children, mtime: None }
 }
@@ -240,8 +233,8 @@ pub mod win {
     use super::RawEntry;
     use windows_sys::Win32::Foundation::{FILETIME, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
-        FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
+        FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_ATTRIBUTE_SYSTEM, FIND_FIRST_EX_LARGE_FETCH, WIN32_FIND_DATAW,
     };
 
     const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
@@ -258,7 +251,11 @@ pub mod win {
     /// `\\?\` long-path form so paths over 260 characters still work.
     fn search_pattern(dir: &str) -> Vec<u16> {
         let mut s = if let Some(unc) = dir.strip_prefix(r"\\") {
-            if unc.starts_with(r"?\") { dir.to_string() } else { format!(r"\\?\UNC\{unc}") }
+            if unc.starts_with(r"?\") {
+                dir.to_string()
+            } else {
+                format!(r"\\?\UNC\{unc}")
+            }
         } else {
             format!(r"\\?\{dir}")
         };
@@ -315,7 +312,11 @@ pub mod win {
 
     fn wide(p: &str) -> Vec<u16> {
         let s = if let Some(unc) = p.strip_prefix(r"\\") {
-            if unc.starts_with(r"?\") { p.to_string() } else { format!(r"\\?\UNC\{unc}") }
+            if unc.starts_with(r"?\") {
+                p.to_string()
+            } else {
+                format!(r"\\?\UNC\{unc}")
+            }
         } else {
             format!(r"\\?\{p}")
         };
@@ -347,7 +348,8 @@ pub mod win {
             if GetVolumePathNameW(p.as_ptr(), vol.as_mut_ptr(), vol.len() as u32) == 0 {
                 return None;
             }
-            if GetVolumeInformationW(vol.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), fs.as_mut_ptr(), fs.len() as u32) == 0 {
+            if GetVolumeInformationW(vol.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), fs.as_mut_ptr(), fs.len() as u32) == 0
+            {
                 return None;
             }
         }

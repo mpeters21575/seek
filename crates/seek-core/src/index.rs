@@ -142,12 +142,7 @@ impl Index {
     }
 
     pub fn with_capacity(entries: usize, name_bytes: usize) -> Index {
-        Index {
-            meta: Vec::with_capacity(entries),
-            masks: Vec::with_capacity(entries),
-            names: Vec::with_capacity(name_bytes),
-            ..Index::default()
-        }
+        Index { meta: Vec::with_capacity(entries), masks: Vec::with_capacity(entries), names: Vec::with_capacity(name_bytes), ..Index::default() }
     }
 
     pub(crate) fn from_parts(meta: Vec<Meta>, masks: Vec<u64>, names: Vec<u8>) -> Index {
@@ -225,17 +220,7 @@ impl Index {
             flags |= F_ROOT;
             self.roots.push(id);
         }
-        self.meta.push(Meta {
-            mtime,
-            size,
-            name_off: self.names.len() as u32,
-            parent,
-            name_len: name.len() as u16,
-            kind: kind as u8,
-            flags,
-            depth,
-            _pad: 0,
-        });
+        self.meta.push(Meta { mtime, size, name_off: self.names.len() as u32, parent, name_len: name.len() as u16, kind: kind as u8, flags, depth, _pad: 0 });
         self.masks.push(char_mask(name));
         self.names.extend_from_slice(name.as_bytes());
         if self.lookup_ready && parent != NO_PARENT {

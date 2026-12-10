@@ -4,13 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-pub const ACCENTS: [(&str, &str); 5] = [
-    ("Amber", "#f2b35a"),
-    ("Sky", "#8fc3ff"),
-    ("Mint", "#7fd6a8"),
-    ("Rose", "#f29bb3"),
-    ("Lilac", "#b9a2f5"),
-];
+pub const ACCENTS: [(&str, &str); 5] = [("Amber", "#f2b35a"), ("Sky", "#8fc3ff"), ("Mint", "#7fd6a8"), ("Rose", "#f29bb3"), ("Lilac", "#b9a2f5")];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -78,7 +72,13 @@ impl Default for Settings {
 
 impl Default for IndexSettings {
     fn default() -> Self {
-        let temp = if cfg!(windows) { "~/AppData/Local/Temp" } else if cfg!(target_os = "macos") { "~/Library/Caches" } else { "~/.cache" };
+        let temp = if cfg!(windows) {
+            "~/AppData/Local/Temp"
+        } else if cfg!(target_os = "macos") {
+            "~/Library/Caches"
+        } else {
+            "~/.cache"
+        };
         IndexSettings {
             roots: vec!["~".into()],
             skip: vec!["node_modules".into(), ".git".into(), "bin/obj".into(), temp.into(), "*.tmp".into()],
@@ -165,11 +165,7 @@ impl Paths {
     /// (not `%LOCALAPPDATA%\Seek`: that is where the installer puts the program).
     /// macOS/Linux: `~/.config/seek/settings.toml`, cache in the OS cache folder.
     pub fn detect() -> Paths {
-        let config = if cfg!(windows) {
-            dirs::config_dir().unwrap_or_else(home).join("Seek")
-        } else {
-            home().join(".config").join("seek")
-        };
+        let config = if cfg!(windows) { dirs::config_dir().unwrap_or_else(home).join("Seek") } else { home().join(".config").join("seek") };
         let cache_name = if cfg!(windows) { "SeekIndex" } else { "Seek" };
         let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join(cache_name);
         Paths::in_dirs(&config, &cache)
@@ -197,11 +193,7 @@ fn valid_hex(c: &str) -> bool {
 
 pub fn expand(p: &str) -> PathBuf {
     let p = p.trim();
-    let rest = if p == "~" {
-        Some("")
-    } else {
-        p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\"))
-    };
+    let rest = if p == "~" { Some("") } else { p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) };
     let path = match rest {
         Some(r) => home().join(r),
         None => PathBuf::from(p),

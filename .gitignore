@@ -3,3 +3,6 @@
 .DS_Store
 *.pdb
 __pycache__/
+
+# Local editor/agent settings
+.claude/

@@ -65,7 +65,12 @@ fn main() {
     let save_ms = t.elapsed().as_millis();
     let t = Instant::now();
     let loaded = seek_core::persist::load_index(&tmp, 1).unwrap();
-    println!("cache           save {save_ms} ms, load {} ms ({} entries, {:.1} MB on disk)", t.elapsed().as_millis(), loaded.live(), std::fs::metadata(&tmp).unwrap().len() as f64 / 1e6);
+    println!(
+        "cache           save {save_ms} ms, load {} ms ({} entries, {:.1} MB on disk)",
+        t.elapsed().as_millis(),
+        loaded.live(),
+        std::fs::metadata(&tmp).unwrap().len() as f64 / 1e6
+    );
     let _ = std::fs::remove_file(&tmp);
 
     let cancel = AtomicU64::new(1);

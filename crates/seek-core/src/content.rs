@@ -13,11 +13,97 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const TEXT_EXTS: &[&str] = &[
-    "txt", "md", "markdown", "rst", "log", "csv", "tsv", "json", "jsonc", "toml", "yaml", "yml", "ini", "cfg", "conf", "xml", "html", "htm",
-    "css", "scss", "less", "js", "jsx", "ts", "tsx", "mjs", "cjs", "vue", "svelte", "rs", "cs", "fs", "vb", "java", "kt", "kts", "scala", "go",
-    "py", "rb", "php", "pl", "lua", "r", "swift", "m", "mm", "c", "h", "cc", "cpp", "hpp", "hh", "cxx", "sql", "sh", "bash", "zsh", "ps1",
-    "psm1", "bat", "cmd", "gradle", "cmake", "tex", "proto", "graphql", "razor", "cshtml", "xaml", "csproj", "sln", "props", "targets", "dart",
-    "zig", "ex", "exs", "erl", "hs", "ml", "clj", "srt", "vtt", "org", "adoc", "env", "gitignore", "dockerfile", "makefile", "frd",
+    "txt",
+    "md",
+    "markdown",
+    "rst",
+    "log",
+    "csv",
+    "tsv",
+    "json",
+    "jsonc",
+    "toml",
+    "yaml",
+    "yml",
+    "ini",
+    "cfg",
+    "conf",
+    "xml",
+    "html",
+    "htm",
+    "css",
+    "scss",
+    "less",
+    "js",
+    "jsx",
+    "ts",
+    "tsx",
+    "mjs",
+    "cjs",
+    "vue",
+    "svelte",
+    "rs",
+    "cs",
+    "fs",
+    "vb",
+    "java",
+    "kt",
+    "kts",
+    "scala",
+    "go",
+    "py",
+    "rb",
+    "php",
+    "pl",
+    "lua",
+    "r",
+    "swift",
+    "m",
+    "mm",
+    "c",
+    "h",
+    "cc",
+    "cpp",
+    "hpp",
+    "hh",
+    "cxx",
+    "sql",
+    "sh",
+    "bash",
+    "zsh",
+    "ps1",
+    "psm1",
+    "bat",
+    "cmd",
+    "gradle",
+    "cmake",
+    "tex",
+    "proto",
+    "graphql",
+    "razor",
+    "cshtml",
+    "xaml",
+    "csproj",
+    "sln",
+    "props",
+    "targets",
+    "dart",
+    "zig",
+    "ex",
+    "exs",
+    "erl",
+    "hs",
+    "ml",
+    "clj",
+    "srt",
+    "vtt",
+    "org",
+    "adoc",
+    "env",
+    "gitignore",
+    "dockerfile",
+    "makefile",
+    "frd",
 ];
 const DOC_EXTS: &[&str] = &["pdf", "docx", "pptx", "xlsx", "odt"];
 
@@ -59,10 +145,14 @@ pub fn decode_text(bytes: &[u8], partial: bool) -> Option<String> {
 
 fn cp1252(b: u8) -> char {
     const HI: [char; 32] = [
-        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜',
-        '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
+        '\u{9d}', 'ž', 'Ÿ',
     ];
-    if (0x80..0xA0).contains(&b) { HI[(b - 0x80) as usize] } else { b as char }
+    if (0x80..0xA0).contains(&b) {
+        HI[(b - 0x80) as usize]
+    } else {
+        b as char
+    }
 }
 
 thread_local! {
@@ -224,9 +314,7 @@ pub fn pdf_first_pages(path: &Path, pages: u32) -> Option<String> {
 pub fn extract(path: &Path, ext_lower: &str) -> Option<String> {
     let len = std::fs::metadata(path).ok()?.len();
     match ext_lower {
-        "pdf" if len <= MAX_DOC_BYTES => {
-            parse_pdf(&read_capped(path, MAX_DOC_BYTES)?)
-        }
+        "pdf" if len <= MAX_DOC_BYTES => parse_pdf(&read_capped(path, MAX_DOC_BYTES)?),
         "docx" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "word/document.xml"),
         "pptx" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")),
         "xlsx" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "xl/sharedStrings.xml"),
@@ -241,7 +329,7 @@ fn zip_xml(path: &Path, want: impl Fn(&str) -> bool) -> Option<String> {
     let mut out = String::new();
     let mut names: Vec<String> = z.file_names().filter(|n| want(n)).map(str::to_string).collect();
     names.sort_by_key(|n| (n.len(), n.clone())); // slide2 before slide10
-    // One budget for the whole document, not per part.
+                                                 // One budget for the whole document, not per part.
     let mut budget: u64 = 24 * 1024 * 1024;
     let mut raw = Vec::new();
     for n in names {
@@ -426,6 +514,7 @@ impl ContentIndex {
             }
         }
         let mut v = acc.unwrap_or_default();
+        v.retain(|&d| (d as usize) < self.docs.len()); // a damaged index file must not index past the end
         let total = v.len();
         v.truncate(limit);
         (total, v)
@@ -529,6 +618,93 @@ fn intersect(a: &[u32], b: &[u32]) -> Vec<u32> {
     out
 }
 
+const INDEX_MAGIC: &[u8; 8] = b"SEEKCIX\0";
+const INDEX_VERSION: u32 = 1;
+
+impl ContentIndex {
+    /// Write the finished index (what search needs, nothing else), for the
+    /// separate document-reading process to hand over to the app.
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let tmp = path.with_extension("idx.tmp");
+        let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
+        let mut head = Vec::new();
+        head.extend_from_slice(INDEX_MAGIC);
+        head.extend_from_slice(&INDEX_VERSION.to_le_bytes());
+        put_varint(&mut head, self.dict.len() as u64);
+        f.write_all(&head)?;
+        let mut buf = Vec::with_capacity(1 << 16);
+        for w in &self.dict {
+            put_str(&mut buf, w);
+            if buf.len() > 1 << 15 {
+                f.write_all(&buf)?;
+                buf.clear();
+            }
+        }
+        for &o in &self.offs {
+            put_varint(&mut buf, o as u64);
+            if buf.len() > 1 << 15 {
+                f.write_all(&buf)?;
+                buf.clear();
+            }
+        }
+        put_varint(&mut buf, self.post.len() as u64);
+        f.write_all(&buf)?;
+        buf.clear();
+        f.write_all(&self.post)?;
+        put_varint(&mut buf, self.docs.len() as u64);
+        for d in &self.docs {
+            put_str(&mut buf, &d.path);
+            buf.extend_from_slice(&d.mtime.to_le_bytes());
+            if buf.len() > 1 << 15 {
+                f.write_all(&buf)?;
+                buf.clear();
+            }
+        }
+        f.write_all(&buf)?;
+        f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        std::fs::rename(&tmp, path)
+    }
+
+    /// Read what [`save`](Self::save) wrote; `None` if missing or damaged. Every
+    /// count is checked against the file size and every posting range against
+    /// the postings, so a damaged file can't cause a panic later.
+    pub fn load(path: &Path) -> Option<ContentIndex> {
+        let data = std::fs::read(path).ok()?;
+        let mut r = Reader { d: &data, p: 0 };
+        if r.take(8)? != INDEX_MAGIC || r.u32()? != INDEX_VERSION {
+            return None;
+        }
+        let nwords = r.varint()? as usize;
+        if nwords > data.len() {
+            return None;
+        }
+        let mut dict = Vec::with_capacity(nwords);
+        for _ in 0..nwords {
+            dict.push(Box::<str>::from(r.str()?));
+        }
+        let mut offs = Vec::with_capacity(nwords + 1);
+        for _ in 0..=nwords {
+            offs.push(u32::try_from(r.varint()?).ok()?);
+        }
+        let npost = r.varint()? as usize;
+        let post = r.take(npost)?.to_vec();
+        if offs.windows(2).any(|w| w[0] > w[1]) || offs.last().is_some_and(|&l| l as usize > post.len()) {
+            return None;
+        }
+        let ndocs = r.varint()? as usize;
+        if ndocs > data.len() {
+            return None;
+        }
+        let mut docs = Vec::with_capacity(ndocs);
+        for _ in 0..ndocs {
+            let path = r.str()?.to_string();
+            let mtime = r.i64()?;
+            docs.push(Doc { path, mtime });
+        }
+        Some(ContentIndex { dict, offs, post, docs })
+    }
+}
+
 const CACHE_MAGIC: &[u8; 8] = b"SEEKTXT\0";
 /// 2: documents were cut at 3,000 words in version 1, so re-read them whole.
 const CACHE_VERSION: u32 = 2;
@@ -610,6 +786,33 @@ fn save_cache(path: &Path, words: &[Box<str>], docs: &[(Doc, Vec<u32>)]) -> std:
     std::fs::rename(&tmp, path)
 }
 
+/// Document list handed to the worker process: one `mtime<TAB>path` per line.
+pub fn write_doc_list(files: &[Doc], path: &Path) -> std::io::Result<()> {
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+    for d in files {
+        writeln!(f, "{}\t{}", d.mtime, d.path)?;
+    }
+    f.into_inner().map_err(|e| e.into_error())?.sync_all()
+}
+
+pub fn read_doc_list(path: &Path) -> Option<Vec<Doc>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    Some(text.lines().filter_map(|l| l.split_once('\t')).filter_map(|(m, p)| Some(Doc { path: p.to_string(), mtime: m.parse().ok()? })).collect())
+}
+
+/// Body of the separate document-reading process: read the list, extract text
+/// (reusing `cache`), write the finished index to `out` and exit. All the memory
+/// used while reading documents is returned to the OS when the process ends, and
+/// a document that crashes the parser can't take the app down with it.
+pub fn run_worker(list: &Path, cache: &Path, out: &Path) -> bool {
+    let Some(files) = read_doc_list(list) else { return false };
+    let (cancel, progress) = (AtomicBool::new(false), AtomicUsize::new(0));
+    match build_index(files, cache, &cancel, &progress) {
+        Some(ci) => ci.save(out).is_ok(),
+        None => false,
+    }
+}
+
 /// Extract (or reuse cached) text for `files` and build the index.
 /// Runs on a small dedicated pool so it never competes with search.
 ///
@@ -621,12 +824,7 @@ pub fn build_index(files: Vec<Doc>, cache: &Path, cancel: &AtomicBool, progress:
     let threads = (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) / 4).max(1);
     // Large stacks: deeply nested PDFs recurse deeply in the parser, and a stack
     // overflow aborts the whole process (catch_unwind cannot stop it).
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .stack_size(64 << 20)
-        .thread_name(|i| format!("seek-content-{i}"))
-        .build()
-        .ok()?;
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(64 << 20).thread_name(|i| format!("seek-content-{i}")).build().ok()?;
     let mut files = files;
     files.truncate(MAX_DOCS);
     let mut words = Interner::default();
@@ -765,6 +963,25 @@ mod tests {
     }
 
     #[test]
+    fn worker_roundtrip() {
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a.md");
+        std::fs::write(&a, "zanzibar offsite notes").unwrap();
+        let files = vec![Doc { path: a.to_string_lossy().into(), mtime: 7 }];
+        let (list, cache, out) = (d.path().join("list"), d.path().join("c.bin"), d.path().join("c.idx"));
+        write_doc_list(&files, &list).unwrap();
+        assert!(run_worker(&list, &cache, &out));
+        let ci = ContentIndex::load(&out).unwrap();
+        assert_eq!(ci.query(&["zanz".into()], 10), (1, vec![0]));
+        assert_eq!(ci.docs[0].mtime, 7);
+        // Damaged files are refused, not trusted.
+        let mut bytes = std::fs::read(&out).unwrap();
+        bytes.truncate(bytes.len() - 3);
+        std::fs::write(&out, &bytes).unwrap();
+        assert!(ContentIndex::load(&out).is_none());
+    }
+
+    #[test]
     fn hostile_inputs_are_cheap() {
         // Entities: one '&' after another used to rescan the rest of the text each time.
         let amps = "&".repeat(2_000_000);
@@ -823,11 +1040,7 @@ mod tests {
             tokenize(s, &mut v);
             v
         };
-        let ci = ContentIndex::build(vec![
-            (doc("a"), mk("quarterly invoice for acme")),
-            (doc("b"), mk("inventory list for acme")),
-            (doc("c"), mk("nothing relevant")),
-        ]);
+        let ci = ContentIndex::build(vec![(doc("a"), mk("quarterly invoice for acme")), (doc("b"), mk("inventory list for acme")), (doc("c"), mk("nothing relevant"))]);
         assert_eq!(ci.query(&["inv".into()], 10), (2, vec![0, 1]));
         assert_eq!(ci.query(&["invoice".into(), "acme".into()], 10), (1, vec![0]));
         assert_eq!(ci.query(&["zzz".into()], 10).0, 0);

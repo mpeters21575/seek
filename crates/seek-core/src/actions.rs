@@ -29,7 +29,11 @@ pub fn recycle(path: &str) -> io::Result<()> {
 fn check_item_path(path: &str) -> io::Result<()> {
     let p = std::path::Path::new(path);
     let ok = p.is_absolute() && p.parent().is_some() && p.file_name().is_some() && !path.contains(['*', '?']);
-    if ok { Ok(()) } else { Err(io::Error::new(io::ErrorKind::InvalidInput, "Not a file or folder path")) }
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, "Not a file or folder path"))
+    }
 }
 
 /// Rename in place (same folder). Returns the new full path. Refuses to overwrite.
@@ -136,7 +140,11 @@ mod imp {
                 }
                 h as isize
             };
-            if code > 32 { Ok(()) } else { Err(io::Error::other(format!("ShellExecute failed ({code})"))) }
+            if code > 32 {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!("ShellExecute failed ({code})")))
+            }
         })
         .join()
         .unwrap_or_else(|_| Err(io::Error::other("open panicked")))
@@ -167,7 +175,11 @@ mod imp {
         let out = std::process::Command::new("osascript")
             .args(["-e", "on run argv", "-e", "tell application \"Finder\" to delete (POSIX file (item 1 of argv) as alias)", "-e", "end run", path])
             .output()?;
-        if out.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()))
+        }
     }
 }
 
@@ -189,7 +201,11 @@ mod imp {
     }
     pub fn recycle(path: &str) -> io::Result<()> {
         let out = std::process::Command::new("gio").arg("trash").arg(path).output()?;
-        if out.status.success() { Ok(()) } else { Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string())) }
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()))
+        }
     }
 }
 

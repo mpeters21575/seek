@@ -28,18 +28,28 @@ const MAX_IMAGES: usize = 200;
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Block {
     /// Heading, level 1–6.
-    H { level: u8, runs: Vec<Run> },
+    H {
+        level: u8,
+        runs: Vec<Run>,
+    },
     /// Paragraph; `list` is the bullet level (1 = top level), 0 for none.
     P {
         runs: Vec<Run>,
         #[serde(skip_serializing_if = "is_zero")]
         list: u8,
     },
-    Table { rows: Vec<Vec<String>>, header: bool },
+    Table {
+        rows: Vec<Vec<String>>,
+        header: bool,
+    },
     /// A picture as a `data:` URL.
-    Img { src: String },
+    Img {
+        src: String,
+    },
     /// Start of a slide (PowerPoint) or sheet (Excel).
-    Section { title: String },
+    Section {
+        title: String,
+    },
 }
 
 #[derive(Serialize, Debug, PartialEq, Clone, Default)]
@@ -617,7 +627,13 @@ fn sheet_rows(xml: &str, shared: &[String], out: &mut Out) -> Vec<Vec<String>> {
             Ev::End { name: "c" } => {
                 let shown = match kind.as_str() {
                     "s" => value.trim().parse::<usize>().ok().and_then(|i| shared.get(i)).cloned().unwrap_or_default(),
-                    "b" => if value.trim() == "1" { "TRUE".into() } else { "FALSE".into() },
+                    "b" => {
+                        if value.trim() == "1" {
+                            "TRUE".into()
+                        } else {
+                            "FALSE".into()
+                        }
+                    }
                     _ => value.clone(),
                 };
                 let shown = match shown.char_indices().nth(MAX_CELL_CHARS) {
@@ -806,7 +822,8 @@ mod tests {
     #[test]
     fn word_headings_styles_lists_tables_images() {
         let d = tempfile::tempdir().unwrap();
-        let styles = br#"<w:styles xmlns:w="w"><w:style w:styleId="Kop1"><w:name w:val="heading 1"/></w:style><w:style w:styleId="Titel"><w:name w:val="Title"/></w:style></w:styles>"#;
+        let styles =
+            br#"<w:styles xmlns:w="w"><w:style w:styleId="Kop1"><w:name w:val="heading 1"/></w:style><w:style w:styleId="Titel"><w:name w:val="Title"/></w:style></w:styles>"#;
         let doc = br#"<?xml version="1.0"?><w:document xmlns:w="w" xmlns:a="a" xmlns:r="r"><w:body>
 <w:p><w:pPr><w:pStyle w:val="Titel"/></w:pPr><w:r><w:t>Q3 report</w:t></w:r></w:p>
 <w:p><w:pPr><w:pStyle w:val="Kop1"/><w:rPr><w:b/></w:rPr></w:pPr><w:r><w:t>Summary</w:t></w:r></w:p>
@@ -844,12 +861,19 @@ mod tests {
         let ss = br#"<sst><si><t>Region</t></si><si><r><t>Am</t></r><r><t>ount</t></r><rPh><t>x</t></rPh></si><si><t>North &amp; East</t></si></sst>"#;
         let s1 = br#"<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="s"><v>2</v></c><c r="C2"><v>1250.5</v></c><c r="D2" t="b"><v>1</v></c><c r="E2"/></row></sheetData></worksheet>"#;
         let s3 = br#"<worksheet><sheetData><row r="1"><c r="B1" t="inlineStr"><is><t>hello</t></is></c></row></sheetData></worksheet>"#;
-        let p = package(d.path(), "b.xlsx", &[("xl/workbook.xml", wb), ("xl/_rels/workbook.xml.rels", rels), ("xl/sharedStrings.xml", ss), ("xl/worksheets/sheet1.xml", s1), ("xl/worksheets/sheet3.xml", s3)]);
+        let p = package(
+            d.path(),
+            "b.xlsx",
+            &[("xl/workbook.xml", wb), ("xl/_rels/workbook.xml.rels", rels), ("xl/sharedStrings.xml", ss), ("xl/worksheets/sheet1.xml", s1), ("xl/worksheets/sheet3.xml", s3)],
+        );
         let doc = render(&p, "xlsx").unwrap();
         assert_eq!(doc.blocks[0], Block::Section { title: "Sales".into() });
         assert_eq!(
             doc.blocks[1],
-            Block::Table { rows: vec![vec!["Region".into(), "".into(), "Amount".into(), "".into()], vec!["North & East".into(), "".into(), "1250.5".into(), "TRUE".into()]], header: true }
+            Block::Table {
+                rows: vec![vec!["Region".into(), "".into(), "Amount".into(), "".into()], vec!["North & East".into(), "".into(), "1250.5".into(), "TRUE".into()]],
+                header: true
+            }
         );
         assert_eq!(doc.blocks[2], Block::Section { title: "Notes".into() });
         assert_eq!(doc.blocks[3], Block::Table { rows: vec![vec!["".into(), "hello".into()]], header: true });
@@ -869,7 +893,14 @@ mod tests {
         let p = package(
             d.path(),
             "deck.pptx",
-            &[("ppt/presentation.xml", pres), ("ppt/_rels/presentation.xml.rels", prels), ("ppt/slides/slide1.xml", s1), ("ppt/slides/slide2.xml", s2), ("ppt/slides/_rels/slide2.xml.rels", s2rels), ("ppt/media/image2.png", PNG)],
+            &[
+                ("ppt/presentation.xml", pres),
+                ("ppt/_rels/presentation.xml.rels", prels),
+                ("ppt/slides/slide1.xml", s1),
+                ("ppt/slides/slide2.xml", s2),
+                ("ppt/slides/_rels/slide2.xml.rels", s2rels),
+                ("ppt/media/image2.png", PNG),
+            ],
         );
         let b = render(&p, "pptx").unwrap().blocks;
         assert_eq!(b[0], Block::Section { title: "Slide 1".into() });
@@ -897,7 +928,11 @@ mod tests {
             sheet.push_str("</row>");
         }
         sheet.push_str("</sheetData></worksheet>");
-        let p = package(d.path(), "big.xlsx", &[("xl/workbook.xml", wb), ("xl/_rels/workbook.xml.rels", rels), ("xl/sharedStrings.xml", ss.as_bytes()), ("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+        let p = package(
+            d.path(),
+            "big.xlsx",
+            &[("xl/workbook.xml", wb), ("xl/_rels/workbook.xml.rels", rels), ("xl/sharedStrings.xml", ss.as_bytes()), ("xl/worksheets/sheet1.xml", sheet.as_bytes())],
+        );
         let doc = render(&p, "xlsx").unwrap();
         let bytes: usize = doc.blocks.iter().map(block_bytes).sum();
         assert!(bytes < 30 * 1024 * 1024, "{bytes}");

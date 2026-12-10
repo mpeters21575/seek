@@ -153,7 +153,11 @@ mod imp {
             }
         };
         let out = reader.join().unwrap_or_default();
-        if ok { parse_start_apps(&String::from_utf8_lossy(&out)) } else { Vec::new() }
+        if ok {
+            parse_start_apps(&String::from_utf8_lossy(&out))
+        } else {
+            Vec::new()
+        }
     }
 }
 

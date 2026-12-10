@@ -58,7 +58,11 @@ const HALF_LIFE_DAYS: f64 = 14.0;
 const MAX_ITEMS: usize = 2000;
 
 fn key(path: &str) -> String {
-    if cfg!(target_os = "linux") { path.to_string() } else { path.to_lowercase() }
+    if cfg!(target_os = "linux") {
+        path.to_string()
+    } else {
+        path.to_lowercase()
+    }
 }
 
 impl History {

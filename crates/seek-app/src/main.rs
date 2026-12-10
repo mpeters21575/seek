@@ -304,7 +304,9 @@ fn serve_ql_file(app: &AppHandle, req: &tauri::http::Request<Vec<u8>>) -> tauri:
     });
     let builder = Response::builder().header(header::CONTENT_TYPE, mime).header(header::ACCEPT_RANGES, "bytes").header(header::CACHE_CONTROL, "no-store");
     match range {
-        Some((start, _)) if start >= len => builder.status(StatusCode::RANGE_NOT_SATISFIABLE).header(header::CONTENT_RANGE, format!("bytes */{len}")).body(Vec::new()).unwrap_or_default(),
+        Some((start, _)) if start >= len => {
+            builder.status(StatusCode::RANGE_NOT_SATISFIABLE).header(header::CONTENT_RANGE, format!("bytes */{len}")).body(Vec::new()).unwrap_or_default()
+        }
         Some((start, end)) if start <= end => {
             let end = end.min(start + QL_CHUNK - 1);
             let mut buf = Vec::with_capacity((end - start + 1) as usize);
@@ -365,17 +367,19 @@ async fn copy_path(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn hide(app: AppHandle) {
+async fn hide(app: AppHandle) {
     hide_launcher(&app);
 }
 
+// Async on purpose: building a window inside a synchronous command deadlocks
+// WebView2 on Windows (tauri-apps/tauri#4121): the window appears but stays blank.
 #[tauri::command]
-fn open_settings(app: AppHandle) {
+async fn open_settings(app: AppHandle) {
     open_settings_window(&app);
 }
 
 #[tauri::command]
-fn close_settings(app: AppHandle) {
+async fn close_settings(app: AppHandle) {
     if let Some(w) = app.get_webview_window(SETTINGS) {
         let _ = w.close();
     }
@@ -411,7 +415,8 @@ async fn set_settings(app: AppHandle, state: State<'_, AppState>, settings: Sett
             hotkey_error = Some(e);
         }
     }
-    let saved = tauri::async_runtime::spawn_blocking(move || engine.update_settings(settings)).await.map_err(|e| e.to_string())?.map_err(|e| format!("Could not save settings: {e}"))?;
+    let saved =
+        tauri::async_runtime::spawn_blocking(move || engine.update_settings(settings)).await.map_err(|e| e.to_string())?.map_err(|e| format!("Could not save settings: {e}"))?;
     if saved.icon != old.icon {
         let h = app.clone();
         let _ = app.run_on_main_thread(move || apply_icon(&h));
@@ -426,7 +431,8 @@ async fn set_settings(app: AppHandle, state: State<'_, AppState>, settings: Sett
 #[tauri::command]
 async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let picked = tauri::async_runtime::spawn_blocking(move || app.dialog().file().set_title("Add folder or drive to index").blocking_pick_folder()).await.map_err(|e| e.to_string())?;
+    let picked =
+        tauri::async_runtime::spawn_blocking(move || app.dialog().file().set_title("Add folder or drive to index").blocking_pick_folder()).await.map_err(|e| e.to_string())?;
     Ok(picked.and_then(|p| p.into_path().ok()).map(|p| display_path(&p.to_string_lossy())))
 }
 
@@ -491,8 +497,47 @@ async fn set_autostart(enabled: bool) -> Result<bool, String> {
 
 /// `full == false`: list only folders that changed since the last scan.
 #[tauri::command]
-fn rescan(state: State<'_, AppState>, full: Option<bool>) {
+async fn rescan(state: State<'_, AppState>, full: Option<bool>) -> Result<(), String> {
     state.engine.request_rescan(full.unwrap_or(false));
+    Ok(())
+}
+
+const WORKER_FLAG: &str = "--content-worker";
+
+/// Read documents in a child process (this same exe with [`WORKER_FLAG`]), at
+/// below-normal priority and without a window. Killed if the build is cancelled.
+fn content_worker(list: &std::path::Path, cache: &std::path::Path, out: &std::path::Path, cancel: &std::sync::atomic::AtomicBool) -> bool {
+    use std::sync::atomic::Ordering;
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(WORKER_FLAG).arg(list).arg(cache).arg(out).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    }
+    let Ok(mut child) = cmd.spawn() else {
+        log::error!("could not start the document reader process");
+        return false;
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    log::error!("document reader process exited with {status}");
+                }
+                return status.success();
+            }
+            Ok(None) if !cancel.load(Ordering::SeqCst) => std::thread::sleep(std::time::Duration::from_millis(200)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 // ───────────────────────────── app ─────────────────────────────
@@ -539,6 +584,14 @@ fn init_log() {
 }
 
 fn main() {
+    // The document reader child process: do its work and exit, no window, no log file
+    // (the app's own log must not be truncated).
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|a| a == WORKER_FLAG) && args.len() == 5 {
+        std::panic::set_hook(Box::new(|_| {})); // parser panics are caught and skipped
+        let ok = seek_core::content::run_worker(args[2].as_ref(), args[3].as_ref(), args[4].as_ref());
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     init_log();
     // Malformed PDFs make the PDF parser panic; those are caught and skipped, so keep the
     // log quiet about them. Every other panic is still reported.
@@ -575,6 +628,7 @@ fn main() {
         .setup(move |app| {
             let engine = Engine::new(Paths::detect());
             let handle = app.handle().clone();
+            engine.set_content_worker(Arc::new(content_worker));
             engine.on_status(move |s| {
                 let _ = handle.emit("seek://status", s);
             });
@@ -597,7 +651,8 @@ fn main() {
                 }
             }
 
-            let menu = MenuBuilder::new(app).text("open", "Open Seek").text("settings", "Settings…").text("rescan", "Re-index now").separator().text("quit", "Quit Seek").build()?;
+            let menu =
+                MenuBuilder::new(app).text("open", "Open Seek").text("settings", "Settings…").text("rescan", "Re-index now").separator().text("quit", "Quit Seek").build()?;
             let mut tray = TrayIconBuilder::with_id("seek").tooltip("Seek").menu(&menu).show_menu_on_left_click(false).on_menu_event(on_menu).on_tray_icon_event(|tray, event| {
                 if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                     show_launcher(tray.app_handle());
@@ -624,7 +679,27 @@ fn main() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![search, details, quick_look, open_item, open_with, rename_item, recycle_item, copy_path, hide, open_settings, close_settings, get_state, set_settings, pick_folder, pick_icon, icon_data, open_index_folder, set_autostart, rescan])
+        .invoke_handler(tauri::generate_handler![
+            search,
+            details,
+            quick_look,
+            open_item,
+            open_with,
+            rename_item,
+            recycle_item,
+            copy_path,
+            hide,
+            open_settings,
+            close_settings,
+            get_state,
+            set_settings,
+            pick_folder,
+            pick_icon,
+            icon_data,
+            open_index_folder,
+            set_autostart,
+            rescan
+        ])
         .build(tauri::generate_context!())
         .expect("failed to start Seek")
         .run(|app, event| match event {

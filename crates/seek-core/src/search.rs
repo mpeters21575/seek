@@ -24,11 +24,7 @@ pub struct Term {
 impl Term {
     pub fn new(text: &str, fuzzy: bool) -> Term {
         let kind = if fuzzy { AtomKind::Fuzzy } else { AtomKind::Substring };
-        Term {
-            lower: text.to_lowercase(),
-            atom: Atom::new(text, CaseMatching::Ignore, Normalization::Smart, kind, false),
-            mask: crate::index::query_mask(text),
-        }
+        Term { lower: text.to_lowercase(), atom: Atom::new(text, CaseMatching::Ignore, Normalization::Smart, kind, false), mask: crate::index::query_mask(text) }
     }
 }
 

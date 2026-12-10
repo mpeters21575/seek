@@ -107,6 +107,12 @@ struct Cand {
 
 const INDEX_FILE: &str = "index.bin";
 const CONTENT_FILE: &str = "content.bin";
+/// The finished document index, written by the worker process.
+const CONTENT_INDEX_FILE: &str = "content.idx";
+
+/// Runs the document reader in another process: (document list, text cache,
+/// output index, cancel flag) → success. See [`Engine::set_content_worker`].
+pub type ContentWorker = dyn Fn(&Path, &Path, &Path, &AtomicBool) -> bool + Send + Sync;
 
 fn index_dir_for(paths: &Paths, s: &Settings) -> PathBuf {
     if s.index.dir.is_empty() {
@@ -130,7 +136,7 @@ fn check_index_dir(dir: &Path) -> std::io::Result<()> {
 /// Move the cache files to a new folder (rename, or copy + delete across drives).
 /// Nothing is rebuilt: the index in memory is unchanged, only where it is saved.
 fn move_caches(from: &Path, to: &Path) {
-    for name in [INDEX_FILE, CONTENT_FILE] {
+    for name in [INDEX_FILE, CONTENT_FILE, CONTENT_INDEX_FILE] {
         let (a, b) = (from.join(name), to.join(name));
         if !a.is_file() || a == b {
             continue;
@@ -181,6 +187,7 @@ pub struct Engine {
     /// Set by shutdown: a running scan stops early and is thrown away.
     scan_cancel: AtomicBool,
     me: std::sync::Weak<Engine>,
+    content_worker: RwLock<Option<Arc<ContentWorker>>>,
     /// Whether history paths outside the index still exist, checked off the search
     /// path (a disconnected network drive can block `exists()` for seconds).
     exists_cache: Mutex<rustc_hash::FxHashMap<String, (bool, Instant)>>,
@@ -238,7 +245,11 @@ fn copy_of(path: &str, idx: &Index) -> Location {
 }
 
 fn lower_key(p: &str) -> String {
-    if cfg!(target_os = "linux") { p.to_string() } else { p.to_lowercase() }
+    if cfg!(target_os = "linux") {
+        p.to_string()
+    } else {
+        p.to_lowercase()
+    }
 }
 
 fn file_name(p: &str) -> &str {
@@ -301,6 +312,7 @@ impl Engine {
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
+            content_worker: RwLock::new(None),
             settings: RwLock::new(settings),
             index: RwLock::new(Index::new()),
             apps: RwLock::new(Arc::new(Vec::new())),
@@ -342,6 +354,12 @@ impl Engine {
 
     fn index_cache(&self) -> PathBuf {
         self.index_dir().join(INDEX_FILE)
+    }
+
+    /// Read documents in a separate process (the app passes one that starts
+    /// itself with a worker flag). Without one, documents are read on a thread.
+    pub fn set_content_worker(&self, worker: Arc<ContentWorker>) {
+        *self.content_worker.write() = Some(worker);
     }
 
     fn content_cache(&self) -> PathBuf {
@@ -390,6 +408,12 @@ impl Engine {
             idx.build_lookup();
             log::info!("loaded {} cached entries in {:?}", idx.live(), t.elapsed());
             *self.index.write() = idx;
+            if self.settings.read().index.contents {
+                // Searchable inside documents right away; the refresh follows.
+                if let Some(ci) = ContentIndex::load(&self.index_dir().join(CONTENT_INDEX_FILE)) {
+                    *self.content.write() = Some(Arc::new(ci));
+                }
+            }
             self.refresh_counts();
             self.spawn_content_build();
         }
@@ -531,7 +555,11 @@ impl Engine {
                 let shown = docs.len();
                 for d in docs {
                     let doc = &ci.docs[d as usize];
-                    if (scope == Scope::Recent && doc.mtime < cutoff) || seen.contains(&lower_key(&doc.path)) || q.ext_filter(file_name(&doc.path), true).is_none() || idx.find_path(&doc.path).is_none() {
+                    if (scope == Scope::Recent && doc.mtime < cutoff)
+                        || seen.contains(&lower_key(&doc.path))
+                        || q.ext_filter(file_name(&doc.path), true).is_none()
+                        || idx.find_path(&doc.path).is_none()
+                    {
                         continue;
                     }
                     total += 1;
@@ -629,7 +657,17 @@ impl Engine {
             let mut list: Vec<(i32, &App)> = apps.iter().map(|a| (if recency { h.bonus(&a.target, now) } else { 0 }, a)).collect();
             list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
             total = list.len();
-            hits.extend(list.into_iter().take(limit).map(|(_, a)| Hit { path: a.target.clone(), name: a.name.clone(), dir: display_path(&a.dir), kind: Kind::App, ext: "APP".into(), hl: Vec::new(), content: false, size: 0, copies: Vec::new() }));
+            hits.extend(list.into_iter().take(limit).map(|(_, a)| Hit {
+                path: a.target.clone(),
+                name: a.name.clone(),
+                dir: display_path(&a.dir),
+                kind: Kind::App,
+                ext: "APP".into(),
+                hl: Vec::new(),
+                content: false,
+                size: 0,
+                copies: Vec::new(),
+            }));
             return SearchResponse { total, hits, dup_sets: 0, micros: t0.elapsed().as_micros() as u64 };
         }
         let idx = self.index.read();
@@ -646,7 +684,11 @@ impl Engine {
                 };
                 if fits && self.still_there(&item, &idx, &apps, &mut unknown) {
                     seen.insert(lower_key(&item.path));
-                    let dir = if item.kind == Kind::App { apps.iter().find(|a| a.target == item.path).map(|a| a.dir.clone()).unwrap_or_default() } else { display_path(parent_of(&item.path)) };
+                    let dir = if item.kind == Kind::App {
+                        apps.iter().find(|a| a.target == item.path).map(|a| a.dir.clone()).unwrap_or_default()
+                    } else {
+                        display_path(parent_of(&item.path))
+                    };
                     let ext = match item.kind {
                         Kind::Folder => String::new(),
                         Kind::App => "APP".into(),
@@ -1259,18 +1301,40 @@ impl Engine {
         };
         let me = self.clone();
         let cache = self.content_cache();
+        let out = self.index_dir().join(CONTENT_INDEX_FILE);
+        let worker = self.content_worker.read().clone();
         std::thread::Builder::new()
             .name("seek-content".into())
             .spawn(move || {
                 me.set_status(|s| s.content_building = true);
-                let progress = AtomicUsize::new(0);
                 let t = Instant::now();
-                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| content::build_index(files, &cache, &cancel, &progress)));
-                let built = built.unwrap_or_else(|_| {
-                    log::error!("building the document index failed; search inside documents is off until the next rescan");
-                    me.set_status(|s| s.content_building = false);
-                    None
-                });
+                let built = match worker {
+                    // Separate process: its memory is gone when it exits.
+                    Some(run) => {
+                        let list = out.with_extension("list");
+                        let ok = content::write_doc_list(&files, &list).is_ok() && {
+                            drop(files);
+                            run(&list, &cache, &out, &cancel)
+                        };
+                        let _ = std::fs::remove_file(&list);
+                        if ok && !cancel.load(Ordering::SeqCst) {
+                            ContentIndex::load(&out)
+                        } else {
+                            if !cancel.load(Ordering::SeqCst) {
+                                log::error!("the document reader process failed; keeping the previous document index");
+                            }
+                            None
+                        }
+                    }
+                    None => {
+                        let progress = AtomicUsize::new(0);
+                        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| content::build_index(files, &cache, &cancel, &progress)));
+                        built.unwrap_or_else(|_| {
+                            log::error!("building the document index failed; search inside documents is off until the next rescan");
+                            None
+                        })
+                    }
+                };
                 if let Some(ci) = built {
                     log::info!("content index: {} documents in {:?}", ci.len(), t.elapsed());
                     // Hold the lock while checking, so a cancel can't slip in between.

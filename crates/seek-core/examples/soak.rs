@@ -18,6 +18,10 @@ static A: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--worker") {
+        let ok = seek_core::content::run_worker(args[2].as_ref(), args[3].as_ref(), args[4].as_ref());
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     let tree = &args[1];
     let work = std::path::PathBuf::from(&args[2]);
     let churn = work.join("churn");
@@ -29,10 +33,20 @@ fn main() {
     s.index.contents = std::env::var("NOCONTENT").is_err();
     s.save(&paths.settings_file).unwrap();
     let e = Engine::new(paths);
+    if std::env::var("INPROC").is_err() {
+        // Read documents in a child process, as the app does.
+        e.set_content_worker(std::sync::Arc::new(|list: &std::path::Path, cache: &std::path::Path, out: &std::path::Path, _c: &std::sync::atomic::AtomicBool| {
+            std::process::Command::new(std::env::current_exe().unwrap()).arg("--worker").arg(list).arg(cache).arg(out).status().is_ok_and(|s| s.success())
+        }));
+    }
     e.start();
     let t = Instant::now();
-    while e.status().scanning || e.status().indexed == 0 { std::thread::sleep(Duration::from_millis(50)); }
-    while e.status().content_building { std::thread::sleep(Duration::from_millis(50)); }
+    while e.status().scanning || e.status().indexed == 0 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    while e.status().content_building {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     println!("indexed {} in {:?}, docs {}, rss {:.1} MB", e.status().indexed, t.elapsed(), e.status().content_docs, rss_mb());
     let words = ["lib", "python", "share", "doc", "readme", "conf", "zz", "a", "x86", "gnu", "test .py", "include/std", "invoice", "libc", "man", "local bin"];
     let mut lat = Vec::new();
@@ -53,13 +67,25 @@ fn main() {
                 std::fs::write(&f, format!("hello zanzibar {i}")).unwrap();
                 let g = churn.join(format!("churn-{round}-{i}-r.txt"));
                 let _ = std::fs::rename(&f, &g);
-                if i % 100 == 0 { let _ = std::fs::remove_file(&g); }
+                if i % 100 == 0 {
+                    let _ = std::fs::remove_file(&g);
+                }
             }
         }
-        if round % 3 == 2 { e.request_rescan(false); }
+        if round % 3 == 2 {
+            e.request_rescan(false);
+        }
         std::thread::sleep(Duration::from_millis(400));
         lat.sort();
-        println!("round {round}: rss {:.1} MB, engine says {} MB, indexed {}, p50 {} us, p99 {} us, max {} us", rss_mb(), e.status().memory_mb, e.status().indexed, lat[lat.len()/2], lat[lat.len()*99/100], lat[lat.len()-1]);
+        println!(
+            "round {round}: rss {:.1} MB, engine says {} MB, indexed {}, p50 {} us, p99 {} us, max {} us",
+            rss_mb(),
+            e.status().memory_mb,
+            e.status().indexed,
+            lat[lat.len() / 2],
+            lat[lat.len() * 99 / 100],
+            lat[lat.len() - 1]
+        );
         lat.clear();
     }
 }
