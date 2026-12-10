@@ -189,6 +189,34 @@
     countEl.textContent = fmt(total) + (total === 1 ? ' match' : ' matches') + (dupSets ? ` · ${fmt(dupSets)} duplicate ${dupSets === 1 ? 'set' : 'sets'}` : '');
   }
 
+  // Indexer status chip, right of the brand header.
+  function renderIndexer() {
+    const el = $('ix');
+    if (!status) { el.hidden = true; return; }
+    let cls = '', text, tip = '';
+    if (status.scanning) {
+      cls = 'busy';
+      text = status.indexed ? 'Indexing… ' + fmt(status.indexed) + ' items' : 'Indexing…';
+    } else if (status.content_building) {
+      cls = 'busy';
+      text = 'Reading file contents…';
+    } else if (status.watching) {
+      text = 'Index up to date';
+    } else {
+      cls = 'off';
+      text = 'Not watching for changes';
+    }
+    if (!status.scanning) {
+      tip = fmt(status.indexed) + ' items';
+      if (settings && settings.index && settings.index.contents) tip += ' · ' + fmt(status.content_docs) + ' documents';
+      if (status.last_scan_ms) tip += ' · last scan ' + (status.last_scan_ms / 1000).toFixed(1) + ' s';
+    }
+    el.className = 'ix' + (cls ? ' ' + cls : '');
+    $('ix-text').textContent = text;
+    el.title = tip;
+    el.hidden = false;
+  }
+
   function render(resetScroll = true) {
     setCount();
     const indexing = status && status.scanning && status.indexed === 0;
@@ -1084,12 +1112,14 @@
     SeekTheme.apply(settings);
     renderBrand();
     renderGroupSwitch();
+    renderIndexer();
     detailCache.clear();
     run();
   });
   listen('seek://status', (e) => {
     const was = status;
     status = e.payload;
+    renderIndexer();
     // First index just finished: show results instead of the "building" message.
     if (was && was.scanning && !status.scanning) run();
     else if (!hits.length) render();
@@ -1100,6 +1130,7 @@
   invoke('get_state').then((s) => {
     settings = s.settings;
     status = s.status;
+    renderIndexer();
     platform = s.platform || platform;
     SeekTheme.apply(settings);
     renderBrand();
