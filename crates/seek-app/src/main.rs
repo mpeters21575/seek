@@ -51,6 +51,10 @@ struct AppState {
     update: Mutex<Option<update::Available>>,
     /// An update is being downloaded and installed.
     updating: std::sync::atomic::AtomicBool,
+    /// When the update check last ran (`None`: not yet; the first one runs shortly after start).
+    update_checked: Mutex<Option<std::time::Instant>>,
+    /// An update check is running.
+    update_checking: std::sync::atomic::AtomicBool,
     /// This process was started by an update (shown once in the launcher).
     just_updated: bool,
     /// Launcher window size (logical px) as the user last resized it.
@@ -130,6 +134,7 @@ fn show_launcher(app: &AppHandle) {
         win::force_foreground(raw);
     }
     let _ = w.emit("seek://shown", ());
+    recheck_update_if_stale(app);
 }
 
 fn hide_launcher(app: &AppHandle) {
@@ -646,6 +651,8 @@ async fn rescan(state: State<'_, AppState>, full: Option<bool>) -> Result<(), St
 /// First check shortly after start (not during login rush), then every few hours.
 const UPDATE_FIRST_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
 const UPDATE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+/// Opening the launcher checks again in the background when the last check is older than this.
+const UPDATE_RECHECK_ON_SHOW: std::time::Duration = std::time::Duration::from_secs(3600);
 
 fn start_update_checks(app: &AppHandle) {
     let app = app.clone();
@@ -653,15 +660,36 @@ fn start_update_checks(app: &AppHandle) {
         update::clean_up();
         std::thread::sleep(UPDATE_FIRST_CHECK);
         loop {
-            if app.state::<AppState>().engine.settings().updates_on() {
-                match update::check() {
-                    Ok(found) => set_update(&app, found),
-                    Err(e) => log::info!("update check: {e}"),
-                }
-            }
+            check_for_update(&app);
             std::thread::sleep(UPDATE_INTERVAL);
         }
     });
+}
+
+/// One update check (blocking), unless updates are off or a check is already running.
+fn check_for_update(app: &AppHandle) {
+    use std::sync::atomic::Ordering;
+    let state = app.state::<AppState>();
+    if !state.engine.settings().updates_on() || state.update_checking.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    match update::check() {
+        Ok(found) => set_update(app, found),
+        Err(e) => log::info!("update check: {e}"),
+    }
+    // Failed checks count too, so an offline PC doesn't retry on every open.
+    *state.update_checked.lock() = Some(std::time::Instant::now());
+    state.update_checking.store(false, Ordering::SeqCst);
+}
+
+/// On opening the launcher: check again in the background if the last check is over an hour old
+/// (the 6-hourly check alone would leave a release unseen for hours).
+fn recheck_update_if_stale(app: &AppHandle) {
+    let stale = app.state::<AppState>().update_checked.lock().is_some_and(|t| t.elapsed() >= UPDATE_RECHECK_ON_SHOW);
+    if stale {
+        let app = app.clone();
+        std::thread::spawn(move || check_for_update(&app));
+    }
 }
 
 fn set_update(app: &AppHandle, found: Option<update::Available>) {
@@ -910,6 +938,8 @@ fn main() {
                 double_tap: Mutex::new(None),
                 update: Mutex::new(None),
                 updating: Default::default(),
+                update_checked: Mutex::new(None),
+                update_checking: Default::default(),
                 just_updated: after_update.is_some(),
                 launcher_size: Mutex::new((WIN_W, WIN_H)),
             });

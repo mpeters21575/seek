@@ -395,8 +395,9 @@ first run: choose *More info → Run anyway*. Only a code-signing certificate re
 
 #### Updates
 
-Seek updates itself, without running an installer. Every few hours (first about 30 seconds
-after start) it asks GitHub for the latest release. When that is newer, the launcher shows
+Seek updates itself, without running an installer. About 30 seconds after start, every 6 hours,
+and when you open the launcher more than an hour after the last check, it asks GitHub (in the
+background) for the latest release. When that is newer, the launcher shows
 **Update to Seek x.y.z** next to the logo, and the tray menu gets the same entry. Click it and Seek:
 
 1. downloads `Seek.exe` from the release into its own folder, as `Seek.exe.new`,
