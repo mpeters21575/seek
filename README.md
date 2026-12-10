@@ -38,23 +38,81 @@ preview, and nothing sent anywhere.
 |---|---|
 | ![Quick Look showing a Word document with its headings, table and bullets](docs/screenshots/quick-look.jpg) | ![Actions menu with results grouped by type](docs/screenshots/actions.jpg) |
 
-![Settings: hotkey, behaviour, what to index, look and feel, branding](docs/screenshots/settings.jpg)
+| Light theme | Settings |
+|---|---|
+| ![Light theme: "invoice" with a duplicate set expanded](docs/screenshots/light.jpg) | ![Settings: hotkey, behaviour, what to index, look and feel, branding](docs/screenshots/settings.jpg) |
 
 *Screenshots use the built-in sample data: open `crates/seek-app/ui/index.html` in a browser.*
 
-## By the numbers
+## Benchmarks
 
-Measured, not estimated (`crates/seek-core/examples/bench.rs` and `soak.rs`):
+Measured, not estimated. Every number below comes from `crates/seek-core/examples/bench.rs`
+or `soak.rs`, and says which machine it ran on. **None of it was measured on Windows yet.**
+Run it on your own folders:
+
+```
+cargo run --release -p seek-core --example bench -- C:\Users\you
+cargo run --release -p seek-core --example soak  -- C:\Users\you
+```
+
+### At a glance
 
 | | |
 |---|---|
-| Per keystroke, 1.14 million entries (Apple M5 dev machine) | **0.4 – 6.5 ms** |
-| Per keystroke, 109k files + 50k documents' text, 20,000 queries typed letter by letter while files change (Linux CI container) | **1.7 ms median, 3.5 ms p99** |
-| Memory for that index + document index | **~62 MB** of data; process stays flat at ~180–215 MB over the whole soak |
-| Start-up: load the saved index (1M entries) | **13 ms** |
-| *Re-index now* when little changed (101k entries) | **8 ms** instead of a 34 ms full walk |
+| Per keystroke, 1.14 million entries (Apple M5, 10 cores) | **0.4 – 6.5 ms** |
+| Per keystroke, 110k entries (4-core Linux container) | **0.1 – 2.2 ms** |
+| 20,000 queries typed letter by letter while files change, 109k files + 50k documents' text | **1.7 ms median, 3.6 ms p99**, worst 20 ms |
+| Memory over that whole soak (search process; document text read in a separate worker) | **147 – 179 MB**, flat |
+| Index in RAM | **87 – 97 bytes per entry** (1.1M entries: 107 MB incl. lookup map) |
+| Load the saved index | **6 ms** for 110k entries, **60 ms** for 1.1M (4-core container); 13 ms for 1M on the M5 |
+| *Re-index now* when nothing changed (110k entries) | **10 ms** instead of a 43 ms full walk |
 
-Not yet measured on a Windows machine; the table says where each number comes from.
+### Typing, 1.1 million entries, 4 cores
+
+The `/usr` tree of a Linux container indexed 10 times over (1,100,720 entries), so the
+match counts are large. "fresh" scans every entry, "refine" only re-checks what the
+previous keystroke matched.
+
+| Keystroke | Kind | Time | Matches |
+|---|---|---:|---:|
+| `i` | fresh | 16.6 ms | 626,030 |
+| `in` | refine | 15.0 ms | 312,460 |
+| `inv` | refine | 4.9 ms | 64,780 |
+| `invo` | refine | 1.7 ms | 9,240 |
+| `invoice` | refine | 1.2 ms | 2,440 |
+| `r` → `report` | fresh, then refine | 12.6 → 2.1 ms | 469,180 → 4,830 |
+| `m` → `main` | fresh, then refine | 10.2 → 3.6 ms | 376,050 → 44,670 |
+| `r` → `readme` | fresh, then refine | 12.5 → 1.1 ms | 469,180 → 2,770 |
+
+### Worst case: every query from scratch
+
+No refinement, 20 runs each, 4-core Linux container.
+
+| Query | 110k entries, median | 1.1M entries, median / p95 |
+|---|---:|---:|
+| `e` | 2.0 ms | 16.5 / 17.3 ms |
+| `in` | 1.9 ms | 16.2 / 17.0 ms |
+| `inv` | 0.9 ms | 5.9 / 6.5 ms |
+| `invoice` | 0.4 ms | 2.4 / 2.4 ms |
+| `finance inv` | 0.7 ms | 3.7 / 3.8 ms |
+| `docs/rep` | 1.4 ms | 8.7 / 9.1 ms |
+| `xyzzyq` (no match) | 0.2 ms | 1.2 / 1.3 ms |
+
+One-letter queries over a million entries are the slowest case (~16 ms on 4 cores); the
+UI only shows the top 100, and the next keystroke cancels the search still running.
+More cores scale this down: the M5 does the same work in at most 6.5 ms.
+
+### Soak: weeks of use, compressed
+
+`soak.rs` indexes 109k files with the text of 50k documents, then types 20,000 queries
+letter by letter while creating, renaming and deleting files the whole time.
+
+| | |
+|---|---|
+| Search latency | 1.67 ms median, 3.6 ms p99, 20.5 ms worst |
+| Resident memory | 147 MB at start, 179 MB at most, no upward trend |
+| Engine data (name index + document index) | 62 MB |
+| Before the fixes in 0.5.0 | 860 MB at start growing to 2.2 GB; worst query 230 ms |
 
 ## Built to run for weeks
 
@@ -67,6 +125,10 @@ Seek sits in the tray all day, so stability got the same attention as speed:
   brackets, 2 million `&` characters and a 2 KB spreadsheet that used to expand to 2 GB.
 - **No disk access while holding a lock.** A disconnected network drive can block a
   file check for seconds; those checks run off the search path.
+- **Document reading in its own process.** Text is pulled out of PDFs and Office files
+  by a separate `seek.exe --content-worker` process at below-normal priority. It writes a
+  compact `content.idx` and exits, so its peak memory is returned to Windows the moment
+  it is done and a parser crash can't take the launcher with it.
 - **Bounded memory.** Caches are capped, the document index is built from interned word
   ids (4 bytes per word instead of a heap string), and the app uses mimalloc, which
   returns memory to Windows after rebuilds. A soak test of 20,000 searches with constant
@@ -82,7 +144,7 @@ Seek sits in the tray all day, so stability got the same attention as speed:
 
 ```
 crates/seek-core   the engine, 100% Rust: index, matcher, walker, watcher,
-                   document index, PDF/Office readers, previews (48 tests)
+                   document index, PDF/Office readers, previews (49 tests)
 crates/seek-app    Tauri 2 shell: windows, global hotkey, tray, installer hooks;
                    ui/ is plain HTML/CSS/JS, no framework, no build step
 ```
@@ -221,15 +283,7 @@ so most entries are rejected almost for free.
    just a show and focus. Results are capped at 100 rows. Previews load once arrow-key
    repeats settle (45 ms) and are cached.
 
-Measured on the development Mac (Apple M5, 10 cores) over a real home folder of **1.14 million**
-entries (`examples/bench.rs`; `examples/soak.rs` checks memory and latency over time):
-
-| | |
-|---|---|
-| Per keystroke while typing (`i`→`invoice`, `r`→`readme`…) | 0.4 – 6.5 ms |
-| Worst case, any query from scratch | ≤ 12 ms |
-| Load the index cache | 13 ms |
-| Full rescan (warm OS cache, in the app) | 5.2 s |
+Numbers for all of this are in [Benchmarks](#benchmarks).
 
 ### Accuracy and ranking
 
@@ -272,7 +326,7 @@ entries (`examples/bench.rs`; `examples/soak.rs` checks memory and latency over 
 | Settings (saved instantly) | `%APPDATA%\Seek\settings.toml` |
 | Open history | `%APPDATA%\Seek\history.json` |
 | Logo (a copy) | `%APPDATA%\Seek\custom-icon-….png` / `.ico` |
-| Index caches | `%LOCALAPPDATA%\SeekIndex\index.bin`, `content.bin` (or the folder set in *Store index in*) |
+| Index caches | `%LOCALAPPDATA%\SeekIndex\index.bin`, `content.bin`, `content.idx` (or the folder set in *Store index in*) |
 | Log (each run, max 4 MB) | `%LOCALAPPDATA%\SeekIndex\seek.log` |
 
 Settings mirrors the design:
@@ -304,3 +358,19 @@ Skip-list entries:
 - **File names that aren't valid Unicode** (rare, unpaired UTF-16 surrogates) are stored
   approximately, so live updates can miss them until the next full scan.
 - **Duplicates** are matched by name and size, not by content.
+
+## Contributing
+
+Seek is open source and contributions are welcome: bug reports, fixes, new file formats,
+translations. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. In short:
+
+- Open an issue before a large change, so the idea can be agreed before you build it.
+- Every change comes in through a pull request. CI runs `cargo fmt --check`, clippy with
+  warnings as errors and all tests on Windows and Linux.
+- The maintainer reviews and merges every pull request; nothing lands without that review.
+- Report security problems privately, as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE). Bundled fonts and icons keep their own licenses, listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
