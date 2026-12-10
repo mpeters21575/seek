@@ -459,7 +459,8 @@ Skip-list entries:
 - **Reading the NTFS Master File Table** (how *Everything* indexes a drive in about a second)
   needs administrator rights, so Seek uses the directory walker. A small elevated helper
   service would be the next step if first-run time on big drives matters.
-- **Network drives** are indexed when connected, but some network shares don't send
+- **Other drives and network drives** are indexed only when *External and network drives* is on
+  (off by default; Settings lists the drives it adds). They are indexed when connected, but some network shares don't send
   change notifications. Those refresh on the next rescan (*Re-index now* in Settings or the tray).
 - **Case-only renames made in Explorer** (`report.pdf` → `Report.pdf`) keep the old
   spelling in results until the next rescan; renames made in Seek (F2) show at once.
