@@ -1,7 +1,7 @@
 // Stage-only additions to the browser mock: legacy Office files to preview, and a way
 // for the recorder to send backend events (indexer status, update) at chosen times.
 (() => {
-  if (window === window.top) return;
+  if (window === window.top && !window.__seekShots) return;
   const LEGACY = [
     { name: 'Budget 1998.xls', dir: '~/Archive/Finance', ext: 'XLS', size: '96 KB', mod: '14 Mar 1998' },
     { name: 'Budget notes.doc', dir: '~/Archive/Finance', ext: 'DOC', size: '41 KB', mod: '2 Feb 1999' },

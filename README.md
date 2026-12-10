@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/readme/cover.jpg" alt="Seek, issue 0.5, winter 2026. Cover lines: 2 ms median per keystroke, typed live over 109,000 files. It reads inside your documents: PDF, Word, Excel, PowerPoint, code. Nothing leaves your PC: no account, no telemetry. The launcher window shows results for &quot;inv&quot; with a preview of an invoice.">
+  <img src="docs/readme/cover.jpg" alt="Seek, issue 0.6, winter 2026. Cover lines: 2 ms median per keystroke, typed live over 109,000 files. It reads inside your documents: PDF, Office (even 97–2003), code. Nothing leaves your PC: no account, no telemetry. The launcher window shows results for &quot;inv&quot; with a preview of an invoice.">
 </p>
 
 <p align="center"><sub>A SPOTLIGHT-STYLE LAUNCHER FOR WINDOWS 10 AND 11 &nbsp;&middot;&nbsp; WRITTEN IN RUST &nbsp;&middot;&nbsp; FREE AND OPEN SOURCE, MIT</sub></p>
@@ -22,7 +22,7 @@
 </td>
 <td width="33%" valign="top">
 <b>07</b> &nbsp;<a href="#getting-it">Getting it</a><br>
-<b>08</b> &nbsp;<a href="#back-pages">Back pages</a><br>
+<b>08</b> &nbsp;<a href="#back-pages">Back pages</a> &middot; <a href="#whats-next">Roadmap</a><br>
 <b>09</b> &nbsp;<a href="#contributing">Contributing</a>
 </td>
 </tr>
@@ -43,23 +43,28 @@ https://github.com/user-attachments/assets/41607ebe-ede8-422e-a77f-864719df5131
 On a Mac you press ⌘ Space and your file appears. On Windows the Start-menu search is
 slow, mixes in Bing results and can't find half your files. **Seek** is the
 Spotlight-style launcher Windows never shipped: one hotkey, instant results, a real
-preview, and nothing sent anywhere.
+preview, and nothing about you sent anywhere.
 
 Every file, folder and app sits in a compact in-memory index, so results update on every
 keystroke in about **2 ms**, and typos are forgiven: `invc` finds *Invoice*. It reads
 inside PDF, Word, Excel, PowerPoint, OpenDocument, RTF, Markdown and about 80 code
-formats, whole documents and not just their names. Press **Space** on a result and Quick
-Look lays out Word, Excel and PowerPoint files with their headings, tables and pictures,
-without Office installed.
+formats, whole documents and not just their names. That includes the old 97–2003 `.doc`,
+`.xls` and `.ppt` files, macro-enabled files and templates. Move to a result and press
+**Space**: Quick Look lays out Word, Excel and PowerPoint files with their headings, tables
+and pictures, without Office installed.
 
 Files with the same name and size fold into one row with a **3 copies** badge and every
 location listed. `finance inv` searches the folder path too, `invoice .pdf` keeps only
 PDFs, `docs/rep` searches inside matching folders. A file watcher applies changes in about
-250 ms. Dark, light or system theme, any accent colour, three densities, your own logo and
-company name.
+250 ms, and the header says when the index is being built or brought up to date. Drag the
+window's edge to make it as large as you like. Dark, light or follow-system theme, any accent
+colour, three densities, your own logo and company name, and every setting explains itself
+when you hover its (i).
 
 The installer is about **3 MB**, needs no admin rights, no account and sends no telemetry.
-Upgrades install in place.
+After that Seek **updates itself**: one click, no installer, and only builds signed with the
+project's key are accepted. The update check is the only thing Seek ever asks the internet,
+and it has a switch.
 
 <p align="center"><sub>&#9670;</sub></p>
 
@@ -67,32 +72,44 @@ Upgrades install in place.
 
 ## A look around
 
-*Four rooms of the same small app. All screenshots use the built-in sample data.*
+*Six rooms of the same small app, as it looks in 0.6.1. All screenshots use the built-in sample data.*
 
 <p align="center">
   <img src="docs/screenshots/quick-look.jpg" alt="Quick Look showing a Word document with its headings, table and bullets">
 </p>
 
-<sub><b>QUICK LOOK.</b> Press Space on any result. A Word document, laid out by Seek itself: headings, a table, bullets.</sub>
+<sub><b>QUICK LOOK.</b> Move to a result and press Space. A Word document, laid out by Seek itself: headings, a table, bullets.</sub>
+
+<p align="center">
+  <img src="docs/screenshots/status.jpg" alt="Launcher header showing &quot;Indexing... 128,442 items&quot; and an &quot;Update to Seek 0.7.0&quot; button">
+</p>
+
+<sub><b>THE HEADER.</b> The indexer says what it is doing, and a new version shows up as one button. The version number is sample data.</sub>
 
 <table>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/screenshots/actions.jpg" alt="Actions menu with results grouped by type"><br>
-<sub><b>ACTIONS.</b> Shift + F10 or right-click; here with results grouped by type.</sub>
+<img src="docs/screenshots/old-office.jpg" alt="Quick Look showing an Excel 97-2003 spreadsheet, Budget 1998.xls, as a grid with column letters"><br>
+<sub><b>FROM THE ARCHIVE.</b> A <code>.xls</code> from 1998, read without Office: every sheet as a grid, percentages as Excel shows them.</sub>
 </td>
 <td width="50%" valign="top">
-<img src="docs/screenshots/light.jpg" alt="Light theme: &quot;invoice&quot; with a duplicate set expanded"><br>
-<sub><b>DAYLIGHT.</b> The light theme, with a duplicate set opened to show every copy.</sub>
+<img src="docs/screenshots/actions.jpg" alt="Actions menu with results grouped by type"><br>
+<sub><b>ACTIONS.</b> Shift + F10 or right-click; here with results grouped by type.</sub>
 </td>
 </tr>
 </table>
 
 <p align="center">
+  <img src="docs/screenshots/light.jpg" alt="Light theme: &quot;invoice&quot; with a duplicate set expanded">
+</p>
+
+<sub><b>DAYLIGHT.</b> The light theme, with a duplicate set opened to show every copy.</sub>
+
+<p align="center">
   <img src="docs/screenshots/settings.jpg" alt="Settings: hotkey, behaviour, what to index, look and feel, branding">
 </p>
 
-<sub><b>SETTINGS.</b> Hotkey, behaviour, what to index, look and feel, and your own branding. Saved the moment you change them.</sub>
+<sub><b>SETTINGS.</b> Hotkey, behaviour, what to index, look and feel, and your own branding, saved the moment you change them. Every option has an (i) that explains it.</sub>
 
 <sub>To see the sample data yourself, open <code>crates/seek-app/ui/index.html</code> in a browser.</sub>
 
@@ -513,6 +530,11 @@ Skip-list entries:
 - **Duplicates** are matched by name and size, not by content.
 - **Very large indexes** (millions of entries) use several hundred MB. The planned reductions
   are in [ROADMAP.md](ROADMAP.md).
+
+### What's next
+
+Planned work that is not built yet, with what it should save, is in [ROADMAP.md](ROADMAP.md).
+First up: less memory for indexes of millions of files.
 
 ### Security: accepted risks
 

@@ -90,7 +90,7 @@ def track(xy,text,font,fill,sp,anchor='l'):
         d.text((x,y),c,font=font,fill=fill); x+=w+sp
 M=80
 fol=f('inter-600',19)
-track((M,52),'ISSUE 0.5',fol,mute,3.2)
+track((M,52),'ISSUE 0.6',fol,mute,3.2)
 track((W/2,52),'THE WINDOWS SEARCH ISSUE',fol,mute,3.2,'m')
 track((W-M,52),'WINTER 2026',fol,mute,3.2,'r')
 d.line((M,92,W-M,92),fill=rule,width=2)
@@ -120,7 +120,7 @@ for t in ['median per keystroke,','typed live over 109,000 files']:
 y+=34; d.line((x,y,x+300,y),fill=rule,width=2); y+=34
 for t in ['It reads inside','your documents']:
     d.text((x,y),t,font=f('pfi-700',46),fill=ink); y+=56
-y+=8; d.text((x,y),'PDF, Word, Excel, PowerPoint, code',font=f('inter-400',26),fill=mute); y+=32
+y+=8; d.text((x,y),'PDF, Office (even 97–2003), code',font=f('inter-400',26),fill=mute); y+=32
 y+=34; d.line((x,y,x+300,y),fill=rule,width=2); y+=34
 d.text((x,y),'Nothing leaves your PC',font=f('pfi-700',46),fill=ink); y+=64
 d.text((x,y),'No account, no telemetry',font=f('inter-400',26),fill=mute); y+=32
