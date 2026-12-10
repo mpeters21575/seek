@@ -19,11 +19,22 @@ pub fn open_with(path: &str) -> io::Result<()> {
 
 /// Move to the Recycle Bin / Trash (undoable), never a permanent delete.
 pub fn recycle(path: &str) -> io::Result<()> {
+    check_item_path(path)?;
     imp::recycle(path)
+}
+
+/// Paths for destructive actions come from the web view: only a full path to an
+/// item inside a folder (no drive root, no wildcards, which the Windows shell
+/// would expand).
+fn check_item_path(path: &str) -> io::Result<()> {
+    let p = std::path::Path::new(path);
+    let ok = p.is_absolute() && p.parent().is_some() && p.file_name().is_some() && !path.contains(['*', '?']);
+    if ok { Ok(()) } else { Err(io::Error::new(io::ErrorKind::InvalidInput, "Not a file or folder path")) }
 }
 
 /// Rename in place (same folder). Returns the new full path. Refuses to overwrite.
 pub fn rename(path: &str, new_name: &str) -> io::Result<String> {
+    check_item_path(path)?;
     let new_name = new_name.trim();
     if let Some(why) = invalid_name(new_name) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
@@ -84,7 +95,7 @@ mod imp {
     }
 
     pub fn recycle(path: &str) -> io::Result<()> {
-        use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
+        use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
         // The list of paths ends with an extra NUL.
         let mut from: Vec<u16> = path.encode_utf16().collect();
         from.extend([0, 0]);
@@ -93,7 +104,8 @@ mod imp {
             wFunc: FO_DELETE,
             pFrom: from.as_ptr(),
             pTo: std::ptr::null(),
-            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16,
+            // WANTNUKEWARNING: on a drive without a Recycle Bin, ask before deleting for good.
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING) as u16,
             fAnyOperationsAborted: 0,
             hNameMappings: std::ptr::null_mut(),
             lpszProgressTitle: std::ptr::null(),
@@ -106,8 +118,6 @@ mod imp {
         if op.fAnyOperationsAborted != 0 {
             return Err(io::Error::other("Moving to the Recycle Bin was cancelled"));
         }
-        // FOF_ALLOWUNDO silently deletes for good if the drive has no Recycle Bin; it can't be
-        // detected beforehand, but a network/removable drive is the usual case and is rare here.
         Ok(())
     }
 
@@ -186,6 +196,16 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn destructive_actions_need_an_item_path() {
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        for bad in [root, "relative/file.txt", "/tmp/*.txt", "C:\\data\\?"] {
+            assert!(check_item_path(bad).is_err(), "{bad}");
+        }
+        let ok = if cfg!(windows) { "C:\\data\\a.txt" } else { "/tmp/a.txt" };
+        assert!(check_item_path(ok).is_ok());
+    }
 
     #[test]
     fn names_follow_windows_rules() {

@@ -34,7 +34,7 @@
     ${EndIf}
     nsis_tauri_utils::SemverCompare "${VERSION}" $SeekOldVersion
     Pop $0
-    ${If} $0 >= 0 ; this installer is newer or the same version
+    ${If} $0 = 1 ; this installer is newer (the same version gets the normal repair/reinstall pages)
       StrCpy $SeekUpgrade 1
       StrCpy $PassiveMode 1
       StrCpy $UpdateMode 1
@@ -52,9 +52,10 @@
     WriteRegStr HKCU "${SEEK_RUN_KEY}" "Seek" '"$INSTDIR\${MAINBINARYNAME}.exe" --hidden'
   ${EndIf}
   Pop $0
-  ; After an in-place upgrade, start the new version (the installer closed the old one).
+  ; After an in-place upgrade, start the new version in the tray (the installer
+  ; closed the old one); the hotkey summons it as before.
   ${If} $SeekUpgrade = 1
-    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "--hidden"
   ${EndIf}
   ; Seek 0.1.0 kept its index cache in the install folder; it now lives in %LOCALAPPDATA%\SeekIndex.
   Delete "$INSTDIR\index.bin"

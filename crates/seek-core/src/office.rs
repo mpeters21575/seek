@@ -16,6 +16,13 @@ const MAX_SHEETS: usize = 12;
 const MAX_IMAGE: u64 = 4 * 1024 * 1024;
 const MAX_IMAGES_TOTAL: usize = 16 * 1024 * 1024;
 const MAX_PART: u64 = 64 * 1024 * 1024;
+/// Text handed to the web view, all blocks together.
+const MAX_TEXT_TOTAL: usize = 8 * 1024 * 1024;
+/// Characters shown per spreadsheet cell (one shared string can fill thousands of cells).
+const MAX_CELL_CHARS: usize = 1000;
+/// Nesting of paragraphs (text boxes) and tables followed in a Word document.
+const MAX_NESTING: usize = 32;
+const MAX_IMAGES: usize = 200;
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(tag = "t", rename_all = "lowercase")]
@@ -61,7 +68,7 @@ pub struct Doc {
 /// Structured contents of a .docx, .xlsx or .pptx; `None` if unreadable (the caller falls back to text).
 pub fn render(path: &Path, ext_lower: &str) -> Option<Doc> {
     let mut z = Zip::open(path)?;
-    let mut out = Out { blocks: Vec::new(), truncated: false, image_bytes: 0 };
+    let mut out = Out::default();
     match ext_lower {
         "docx" => docx(&mut z, &mut out)?,
         "xlsx" => xlsx(&mut z, &mut out)?,
@@ -71,22 +78,36 @@ pub fn render(path: &Path, ext_lower: &str) -> Option<Doc> {
     Some(Doc { blocks: out.blocks, truncated: out.truncated })
 }
 
+#[derive(Default)]
 struct Out {
     blocks: Vec<Block>,
     truncated: bool,
     image_bytes: usize,
+    text_bytes: usize,
+    /// Picture parts already read (or refused): each is decoded at most once.
+    images_seen: std::collections::HashSet<String>,
+}
+
+fn block_bytes(b: &Block) -> usize {
+    match b {
+        Block::H { runs, .. } | Block::P { runs, .. } => runs.iter().map(|r| r.text.len()).sum(),
+        Block::Table { rows, .. } => rows.iter().flatten().map(String::len).sum(),
+        Block::Img { .. } => 0, // counted in image_bytes
+        Block::Section { title } => title.len(),
+    }
 }
 
 impl Out {
     fn push(&mut self, b: Block) {
-        if self.blocks.len() >= MAX_BLOCKS {
+        if self.full() {
             self.truncated = true;
         } else {
+            self.text_bytes += block_bytes(&b);
             self.blocks.push(b);
         }
     }
     fn full(&self) -> bool {
-        self.blocks.len() >= MAX_BLOCKS
+        self.blocks.len() >= MAX_BLOCKS || self.text_bytes >= MAX_TEXT_TOTAL
     }
 
     /// Picture from the package, if it's a kind the web view can show and within the size limits.
@@ -100,6 +121,13 @@ impl Out {
             "webp" => "image/webp",
             _ => return, // EMF/WMF and friends: browsers can't draw them
         };
+        if self.images_seen.len() >= MAX_IMAGES || self.image_bytes >= MAX_IMAGES_TOTAL {
+            self.truncated = true;
+            return;
+        }
+        if !self.images_seen.insert(part.to_string()) {
+            return;
+        }
         let Some(bytes) = z.bytes(part, MAX_IMAGE) else { return };
         if self.image_bytes + bytes.len() > MAX_IMAGES_TOTAL {
             self.truncated = true;
@@ -379,7 +407,7 @@ fn docx(z: &mut Zip, out: &mut Out) -> Option<()> {
         }
         match ev {
             Ev::Start { name: "Fallback", empty: false, .. } => skip = 1,
-            Ev::Start { name: "p", empty, .. } => {
+            Ev::Start { name: "p", empty, .. } if paras.len() < MAX_NESTING => {
                 paras.push(Para::default());
                 if empty {
                     finish_para(&mut paras, &mut tables, out, z);
@@ -440,7 +468,7 @@ fn docx(z: &mut Zip, out: &mut Out) -> Option<()> {
                     p.images.push(target.clone());
                 }
             }
-            Ev::Start { name: "tbl", empty: false, .. } => tables.push(Table::default()),
+            Ev::Start { name: "tbl", empty: false, .. } if tables.len() < MAX_NESTING => tables.push(Table::default()),
             Ev::Start { name: "tr", empty: false, .. } => {
                 if let Some(t) = tables.last_mut() {
                     t.rows.push(Vec::new());
@@ -552,7 +580,7 @@ fn shared_strings(z: &mut Zip) -> Vec<String> {
 /// `"BC12"` → column index 54 (0-based).
 fn column_of(cell_ref: &str) -> Option<usize> {
     let letters: String = cell_ref.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-    if letters.is_empty() {
+    if letters.is_empty() || letters.len() > 3 {
         return None;
     }
     Some(letters.bytes().fold(0usize, |n, b| n * 26 + (b.to_ascii_uppercase() - b'A' + 1) as usize) - 1)
@@ -591,6 +619,10 @@ fn sheet_rows(xml: &str, shared: &[String], out: &mut Out) -> Vec<Vec<String>> {
                     "s" => value.trim().parse::<usize>().ok().and_then(|i| shared.get(i)).cloned().unwrap_or_default(),
                     "b" => if value.trim() == "1" { "TRUE".into() } else { "FALSE".into() },
                     _ => value.clone(),
+                };
+                let shown = match shown.char_indices().nth(MAX_CELL_CHARS) {
+                    Some((cut, _)) => format!("{}…", &shown[..cut]),
+                    None => shown,
                 };
                 if col < MAX_COLS {
                     if let Some(row) = rows.last_mut() {
@@ -637,7 +669,11 @@ fn pptx(z: &mut Zip, out: &mut Out) -> Option<()> {
     if slides.is_empty() {
         return None;
     }
+    let mut seen = std::collections::HashSet::new();
     for (n, part) in slides.iter().enumerate() {
+        if !seen.insert(part.as_str()) {
+            continue; // listed twice
+        }
         let Some(xml) = z.text(part) else { continue };
         let rel = rels(z, part);
         out.push(Block::Section { title: format!("Slide {}", n + 1) });
@@ -846,11 +882,47 @@ mod tests {
     }
 
     #[test]
+    fn hostile_packages_stay_small() {
+        let d = tempfile::tempdir().unwrap();
+        // One long shared string used by every cell.
+        let wb = br#"<workbook><sheets><sheet name="S" r:id="rId1"/></sheets></workbook>"#;
+        let rels = br#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#;
+        let ss = format!("<sst><si><t>{}</t></si></sst>", "x".repeat(100_000));
+        let mut sheet = String::from("<worksheet><sheetData>");
+        for r in 0..500 {
+            sheet.push_str(&format!("<row r=\"{}\">", r + 1));
+            for _ in 0..40 {
+                sheet.push_str(r#"<c t="s"><v>0</v></c>"#);
+            }
+            sheet.push_str("</row>");
+        }
+        sheet.push_str("</sheetData></worksheet>");
+        let p = package(d.path(), "big.xlsx", &[("xl/workbook.xml", wb), ("xl/_rels/workbook.xml.rels", rels), ("xl/sharedStrings.xml", ss.as_bytes()), ("xl/worksheets/sheet1.xml", sheet.as_bytes())]);
+        let doc = render(&p, "xlsx").unwrap();
+        let bytes: usize = doc.blocks.iter().map(block_bytes).sum();
+        assert!(bytes < 30 * 1024 * 1024, "{bytes}");
+
+        // The same slide listed many times is shown once; nested <w:p> is capped.
+        let pres = format!("<p:presentation>{}</p:presentation>", r#"<p:sldId r:id="rId2"/>"#.repeat(500));
+        let prels = br#"<Relationships><Relationship Id="rId2" Target="slides/slide1.xml"/></Relationships>"#;
+        let s1 = br#"<p:sld><p:sp><p:txBody><a:p><a:r><a:t>Only</a:t></a:r></a:p></p:txBody></p:sp></p:sld>"#;
+        let p = package(d.path(), "dup.pptx", &[("ppt/presentation.xml", pres.as_bytes()), ("ppt/_rels/presentation.xml.rels", prels), ("ppt/slides/slide1.xml", s1)]);
+        assert_eq!(render(&p, "pptx").unwrap().blocks.iter().filter(|b| matches!(b, Block::Section { .. })).count(), 1);
+
+        let doc = format!("<w:document><w:body>{}<w:r><w:t>deep</w:t></w:r></w:body></w:document>", "<w:p>".repeat(200_000));
+        let p = package(d.path(), "deep.docx", &[("word/document.xml", doc.as_bytes())]);
+        let t = std::time::Instant::now();
+        let _ = render(&p, "docx");
+        assert!(t.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[test]
     fn helpers() {
         assert_eq!(column_of("A1"), Some(0));
         assert_eq!(column_of("Z9"), Some(25));
         assert_eq!(column_of("AA10"), Some(26));
         assert_eq!(column_of("BC12"), Some(54));
+        assert_eq!(column_of("ZZZZZZZZZZZZZZZZ1"), None);
         assert_eq!(resolve("ppt/slides", "../media/a.png"), "ppt/media/a.png");
         assert_eq!(resolve("xl", "/xl/worksheets/s.xml"), "xl/worksheets/s.xml");
         assert_eq!(attr(r#"w:val="x &amp; y" r:id='rId1'"#, "id").as_deref(), Some("rId1"));

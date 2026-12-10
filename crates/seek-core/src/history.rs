@@ -22,6 +22,36 @@ pub struct Item {
 pub struct History {
     file: PathBuf,
     items: FxHashMap<String, Item>,
+    seq: u64,
+    /// Sequence number of the last snapshot written.
+    saved: std::sync::Arc<parking_lot::Mutex<u64>>,
+}
+
+/// History contents to write, off the caller's thread.
+pub struct Snapshot {
+    file: PathBuf,
+    data: Vec<u8>,
+    seq: u64,
+    saved: std::sync::Arc<parking_lot::Mutex<u64>>,
+}
+
+impl Snapshot {
+    /// Saves are serialized, and one older than the last one written is dropped,
+    /// so concurrent opens can't interleave or go back in time.
+    pub fn save(self) {
+        let mut last = self.saved.lock();
+        if self.seq <= *last {
+            return;
+        }
+        *last = self.seq;
+        if let Some(d) = self.file.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let tmp = self.file.with_extension("json.tmp");
+        if std::fs::write(&tmp, &self.data).is_ok() {
+            let _ = std::fs::rename(&tmp, &self.file);
+        }
+    }
 }
 
 const HALF_LIFE_DAYS: f64 = 14.0;
@@ -34,7 +64,7 @@ fn key(path: &str) -> String {
 impl History {
     pub fn load(file: &Path) -> History {
         let items: Vec<Item> = std::fs::read(file).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
-        History { file: file.to_path_buf(), items: items.into_iter().map(|i| (key(&i.path), i)).collect() }
+        History { file: file.to_path_buf(), items: items.into_iter().map(|i| (key(&i.path), i)).collect(), seq: 0, saved: Default::default() }
     }
 
     pub fn frecency(rec: &Rec, now: i64) -> f64 {
@@ -64,26 +94,22 @@ impl History {
         self.items.remove(&key(path));
     }
 
-    /// Best first.
-    pub fn top(&self, now: i64) -> Vec<Item> {
-        let mut v: Vec<Item> = self.items.values().cloned().collect();
-        v.sort_by(|a, b| Self::frecency(&b.rec, now).total_cmp(&Self::frecency(&a.rec, now)));
-        v
+    /// The `n` best, best first. Scores are computed once per item (this runs on
+    /// every keystroke) and only the chosen items are cloned.
+    pub fn top(&self, now: i64, n: usize) -> Vec<Item> {
+        let mut v: Vec<(f64, &Item)> = self.items.values().map(|i| (Self::frecency(&i.rec, now), i)).collect();
+        if v.len() > n {
+            v.select_nth_unstable_by(n, |a, b| b.0.total_cmp(&a.0));
+            v.truncate(n);
+        }
+        v.sort_by(|a, b| b.0.total_cmp(&a.0));
+        v.into_iter().map(|(_, i)| i.clone()).collect()
     }
 
-    pub fn snapshot(&self) -> (PathBuf, Vec<u8>) {
+    pub fn snapshot(&mut self) -> Snapshot {
+        self.seq += 1;
         let v: Vec<&Item> = self.items.values().collect();
-        (self.file.clone(), serde_json::to_vec(&v).unwrap_or_default())
-    }
-
-    pub fn save_bytes(file: &Path, data: &[u8]) {
-        if let Some(d) = file.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let tmp = file.with_extension("json.tmp");
-        if std::fs::write(&tmp, data).is_ok() {
-            let _ = std::fs::rename(&tmp, file);
-        }
+        Snapshot { file: self.file.clone(), data: serde_json::to_vec(&v).unwrap_or_default(), seq: self.seq, saved: self.saved.clone() }
     }
 }
 
@@ -101,11 +127,11 @@ mod tests {
         }
         h.record("/b", "b", crate::Kind::File, now);
         h.record("/b", "b", crate::Kind::File, now);
-        assert_eq!(h.top(now)[0].path, "/b");
+        assert_eq!(h.top(now, 10)[0].path, "/b");
         assert!(h.bonus("/b", now) > 0);
         assert_eq!(h.bonus("/zzz", now), 0);
-        let (f, d) = h.snapshot();
-        History::save_bytes(&f, &d);
-        assert_eq!(History::load(&f).top(now).len(), 2);
+        let f = h.file.clone();
+        h.snapshot().save();
+        assert_eq!(History::load(&f).top(now, 10).len(), 2);
     }
 }

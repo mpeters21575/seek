@@ -22,6 +22,7 @@
   // space goes into the query, so multi-word queries ("finance inv") still type normally.
   let qlFromTyping = false;
   let qlSeq = 0;
+  let qlTimer = 0;
   let qlPath = null; // file currently shown in Quick Look
   let total = 0;
   let dupSets = 0; // results that stand for several copies of one file
@@ -324,7 +325,7 @@
     showCopies();
     scrollToSel();
     showSelection();
-    if (qlOpen) loadQuickLook();
+    if (qlOpen) scheduleQuickLook();
   }
 
   function scrollToSel() {
@@ -442,6 +443,7 @@
 
   function closeQuickLook() {
     if (!qlOpen) return;
+    clearTimeout(qlTimer);
     qlOpen = false;
     qlFromTyping = false;
     qlPath = null;
@@ -463,7 +465,22 @@
     $('ql-meta').textContent = d ? [d.size, d.modified].filter((x) => x && x !== '—').join(' · ') : '';
   }
 
+  // Arrow-key repeats with Quick Look open: show the name at once, load the file
+  // only once the selection rests (each load may read megabytes).
+  function scheduleQuickLook() {
+    clearTimeout(qlTimer);
+    const h = hits[sel];
+    if (!h) return;
+    qlSeq++; // anything still loading is stale now
+    qlPath = h.path;
+    qlHeader(h, detailCache.get(h.path));
+    qlBody.replaceChildren();
+    setQlNote('');
+    qlTimer = setTimeout(loadQuickLook, 60);
+  }
+
   async function loadQuickLook() {
+    clearTimeout(qlTimer);
     const h = hits[sel];
     if (!h) return;
     const my = ++qlSeq;
@@ -475,6 +492,10 @@
       invoke('quick_look', { path: h.path, kind: h.kind }).catch(() => ({ type: 'none', badge: '—' })),
       detailCache.get(h.path) || invoke('details', { path: h.path, kind: h.kind }).catch(() => null),
     ]);
+    if (d && !d.stale && !detailCache.has(h.path)) {
+      detailCache.set(h.path, d);
+      if (detailCache.size > 64) detailCache.delete(detailCache.keys().next().value);
+    }
     if (my !== qlSeq || !qlOpen) return;
     if (d) qlHeader(h, d);
     renderQuickLook(h, q);
@@ -1039,6 +1060,7 @@
       sel = 0;
       scope = 'all';
       renderScopes();
+      run(); // drop the old rows too, so they can't flash on the next show
     }
     detailCache.clear();
   });

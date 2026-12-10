@@ -119,14 +119,41 @@ mod imp {
     }
 
     pub fn slow() -> Vec<App> {
-        let out = std::process::Command::new("powershell.exe")
+        use std::io::Read;
+        let Ok(mut child) = std::process::Command::new("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress"])
             .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        match out {
-            Ok(o) if o.status.success() => parse_start_apps(&String::from_utf8_lossy(&o.stdout)),
-            _ => Vec::new(),
-        }
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            return Vec::new();
+        };
+        // Read on another thread so a hung PowerShell can be killed after a minute
+        // instead of blocking app discovery forever.
+        let mut stdout = child.stdout.take();
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(o) = stdout.as_mut() {
+                let _ = o.take(16 * 1024 * 1024).read_to_end(&mut buf);
+            }
+            buf
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let ok = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(100)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+            }
+        };
+        let out = reader.join().unwrap_or_default();
+        if ok { parse_start_apps(&String::from_utf8_lossy(&out)) } else { Vec::new() }
     }
 }
 

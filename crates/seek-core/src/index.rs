@@ -327,6 +327,35 @@ impl Index {
         self.meta[id as usize].size = size;
     }
 
+    /// Delete an entry without yet marking what is below it: call
+    /// [`sweep_deleted`](Self::sweep_deleted) after a batch, so removing many folders
+    /// costs one pass instead of one pass each. Children of a deleted folder are
+    /// already unreachable by path.
+    pub fn remove_deferred(&mut self, id: u32) -> Option<u32> {
+        let i = id as usize;
+        if self.meta[i].is(F_DELETED) {
+            return None;
+        }
+        self.meta[i].flags |= F_DELETED;
+        self.deleted += 1;
+        if self.meta[i].is(F_ROOT) {
+            self.roots.retain(|&r| r != id);
+        }
+        (self.meta[i].kind() == Kind::Folder).then_some(id)
+    }
+
+    /// Mark everything below deleted folders with ids from `from` on.
+    pub fn sweep_deleted(&mut self, from: u32) {
+        // Children always have larger ids than their parent: one forward pass.
+        for j in from as usize + 1..self.meta.len() {
+            let p = self.meta[j].parent;
+            if p != NO_PARENT && self.meta[p as usize].is(F_DELETED) && !self.meta[j].is(F_DELETED) {
+                self.meta[j].flags |= F_DELETED;
+                self.deleted += 1;
+            }
+        }
+    }
+
     /// Delete an entry and, for folders, everything below it.
     pub fn remove(&mut self, id: u32) {
         let i = id as usize;

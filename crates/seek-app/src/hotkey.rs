@@ -23,7 +23,10 @@ pub fn parse(combo: &[String]) -> Result<Hotkey, String> {
             other => return Err(format!("“{other}” is not a modifier")),
         };
     }
-    if m.is_empty() && !key.starts_with('F') {
+    // Alone, only a function key (F1–F24) is allowed: a bare letter, even "F",
+    // would take that key away from every other app.
+    let function_key = key.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=24).contains(&n));
+    if m.is_empty() && !function_key {
         return Err("Add Ctrl, Alt or Shift so normal typing is not captured".into());
     }
     let code = key_code(key).ok_or_else(|| format!("“{key}” can't be used as a hotkey"))?;
@@ -67,6 +70,9 @@ mod tests {
         }
         assert!(matches!(parse(&s(&["Ctrl", "Ctrl"])), Ok(Hotkey::DoubleTapCtrl)));
         assert!(parse(&s(&["A"])).is_err());
+        assert!(parse(&s(&["F"])).is_err());
+        assert!(parse(&s(&["F25"])).is_err());
+        assert!(parse(&s(&["F12"])).is_ok());
         assert!(parse(&s(&["Ctrl", "Shift"])).is_err());
     }
 }

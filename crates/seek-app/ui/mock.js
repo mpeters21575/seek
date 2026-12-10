@@ -3,7 +3,7 @@
 (() => {
   if (window.__TAURI__) {
     const core = window.__TAURI__.core;
-    window.Seek = { invoke: core.invoke, listen: window.__TAURI__.event.listen, fileSrc: (p) => core.convertFileSrc(p), mock: false };
+    window.Seek = { invoke: core.invoke, listen: window.__TAURI__.event.listen, fileSrc: (p) => core.convertFileSrc(p, 'seekfile'), mock: false };
     return;
   }
   document.documentElement.classList.add('preview-page');

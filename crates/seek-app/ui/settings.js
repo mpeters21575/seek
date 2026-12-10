@@ -46,23 +46,34 @@
   };
   const fmt = (n) => Number(n || 0).toLocaleString('en-US');
 
-  async function save(patch, onError) {
+  // Saves run one after another, in order: two quick toggles must not race, or the
+  // older reply could land last and undo the newer change.
+  let saveQueue = Promise.resolve();
+  let saveSeq = 0;
+  function save(patch, onError) {
     const next = structuredClone(st.settings);
     patch(next);
     st.settings = next; // optimistic, so the UI responds instantly
     render();
-    const seqAtRequest = autostartSeq;
-    try {
-      adopt(await invoke('set_settings', { settings: next }), seqAtRequest);
-      showSaved();
-      hint = null;
-    } catch (e) {
-      const seqAtRefresh = autostartSeq;
-      adopt(await invoke('get_state'), seqAtRefresh);
-      if (onError) onError(String(e));
-      else hint = String(e);
-    }
-    render();
+    const mine = ++saveSeq;
+    saveQueue = saveQueue.then(async () => {
+      const seqAtRequest = autostartSeq;
+      try {
+        const r = await invoke('set_settings', { settings: next });
+        // A newer change is queued: keep showing it instead of this older state.
+        if (mine === saveSeq) adopt(r, seqAtRequest);
+        showSaved();
+        hint = null;
+      } catch (e) {
+        const seqAtRefresh = autostartSeq;
+        const r = await invoke('get_state');
+        if (mine === saveSeq) adopt(r, seqAtRefresh);
+        if (onError) onError(String(e));
+        else hint = String(e);
+      }
+      render();
+    });
+    return saveQueue;
   }
 
   function toggle(id, label, sub, on, flip) {
@@ -371,6 +382,13 @@
   rec.addEventListener('keydown', (e) => {
     if (!recording) return;
     e.preventDefault();
+    // Escape cancels recording (and must not also close Settings).
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      recording = false;
+      render();
+      return;
+    }
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
     const c = [];
     if (e.ctrlKey) c.push('Ctrl');
