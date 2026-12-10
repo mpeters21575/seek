@@ -63,14 +63,31 @@ fn cp1252(b: u8) -> char {
     if (0x80..0xA0).contains(&b) { HI[(b - 0x80) as usize] } else { b as char }
 }
 
+thread_local! {
+    static IN_PDF_PARSER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// True while this thread is inside the PDF parser, whose panics on malformed
+/// files are expected and caught. A panic hook can use this to stay quiet about
+/// those, and only those.
+pub fn in_pdf_parser() -> bool {
+    IN_PDF_PARSER.with(|f| f.get())
+}
+
+fn parse_pdf(bytes: &[u8]) -> Option<String> {
+    IN_PDF_PARSER.with(|f| f.set(true));
+    // pdf-extract can panic on malformed files; never let that take down the indexer.
+    let out = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes));
+    IN_PDF_PARSER.with(|f| f.set(false));
+    out.ok()?.ok()
+}
+
 /// Plain text of a document, or `None` if unsupported/unreadable.
 pub fn extract(path: &Path, ext_lower: &str) -> Option<String> {
     let len = std::fs::metadata(path).ok()?.len();
     match ext_lower {
         "pdf" if len <= MAX_DOC_BYTES => {
-            let bytes = std::fs::read(path).ok()?;
-            // pdf-extract can panic on malformed files; never let that take down the indexer.
-            std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(&bytes)).ok()?.ok()
+            parse_pdf(&std::fs::read(path).ok()?)
         }
         "docx" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "word/document.xml"),
         "pptx" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")),
@@ -451,6 +468,15 @@ mod tests {
 
     fn doc(p: &str) -> Doc {
         Doc { path: p.into(), mtime: 1 }
+    }
+
+    #[test]
+    fn malformed_pdf_is_skipped_and_flag_is_reset() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("broken.pdf");
+        std::fs::write(&p, b"%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 9 0 R >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF").unwrap();
+        assert_eq!(extract(&p, "pdf").filter(|t| !t.trim().is_empty()), None);
+        assert!(!in_pdf_parser());
     }
 
     #[test]

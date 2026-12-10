@@ -31,6 +31,16 @@ pub struct Details {
     pub size: String,
     pub modified: String,
     pub preview: Preview,
+    /// The preview was skipped because a newer selection superseded this one;
+    /// the UI must not cache this result.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
+}
+
+/// Previews that parse a whole document (slow for large files).
+pub fn heavy_preview(path: &str) -> bool {
+    let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    matches!(ext_upper(&name).to_lowercase().as_str(), "pdf" | "docx" | "pptx" | "xlsx" | "odt")
 }
 
 const MAX_IMAGE: u64 = 8 * 1024 * 1024;
@@ -62,7 +72,7 @@ fn image_mime(ext: &str) -> Option<&'static str> {
 pub fn details(path: &str, kind: Kind, with_preview: bool) -> Details {
     let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if kind == Kind::App {
-        return Details { badge: "APP".into(), kind_label: kind.label().into(), size: "—".into(), modified: "—".into(), preview: Preview::None };
+        return Details { badge: "APP".into(), kind_label: kind.label().into(), size: "—".into(), modified: "—".into(), preview: Preview::None, stale: false };
     }
     let md = std::fs::metadata(path).ok();
     let modified = md.as_ref().map(|m| crate::format::modified(crate::types::system_time_to_unix(m.modified()))).unwrap_or_else(|| "—".into());
@@ -83,7 +93,7 @@ pub fn details(path: &str, kind: Kind, with_preview: bool) -> Details {
         children.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
         children.truncate(FOLDER_CHILDREN);
         let preview = if with_preview && !children.is_empty() { Preview::Folder { children } } else { Preview::None };
-        return Details { badge: "/".into(), kind_label: Kind::Folder.label().into(), size: crate::format::items(n), modified, preview };
+        return Details { badge: "/".into(), kind_label: Kind::Folder.label().into(), size: crate::format::items(n), modified, preview, stale: false };
     }
     let ext = ext_upper(&name);
     let len = md.as_ref().map(|m| m.len()).unwrap_or(0);
@@ -93,6 +103,7 @@ pub fn details(path: &str, kind: Kind, with_preview: bool) -> Details {
         size: if md.is_some() { crate::format::size(len) } else { "—".into() },
         modified,
         preview: if with_preview && md.is_some() { file_preview(path, &ext.to_lowercase(), len) } else { Preview::None },
+        stale: false,
     }
 }
 

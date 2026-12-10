@@ -111,6 +111,11 @@ pub struct Engine {
     index_pool: rayon::ThreadPool,
     content_cancel: Mutex<Arc<AtomicBool>>,
     stopping: AtomicBool,
+    /// Bumped by every `details` call: a queued document preview that is no longer
+    /// the latest selection is skipped instead of parsed.
+    details_gen: AtomicU64,
+    /// At most one whole-document preview extraction runs at a time.
+    heavy_preview: Mutex<()>,
 }
 
 fn lower_key(p: &str) -> String {
@@ -192,6 +197,8 @@ impl Engine {
                 .expect("index pool"),
             content_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
             stopping: AtomicBool::new(false),
+            details_gen: AtomicU64::new(0),
+            heavy_preview: Mutex::new(()),
             paths,
         })
     }
@@ -266,11 +273,12 @@ impl Engine {
         self.settings.read().clone()
     }
 
-    /// Apply and save settings. Re-indexes only if what-to-index changed.
+    /// Save and apply settings. Re-indexes only if what-to-index changed.
+    /// If saving fails nothing changes, so the running app always matches the file.
     pub fn update_settings(&self, mut new: Settings) -> std::io::Result<Settings> {
         new.sanitize();
-        let old = std::mem::replace(&mut *self.settings.write(), new.clone());
         new.save(&self.paths.settings_file)?;
+        let old = std::mem::replace(&mut *self.settings.write(), new.clone());
         if old.index_fingerprint() != new.index_fingerprint() {
             let _ = self.tx.send(Cmd::Rescan);
         } else if old.index.contents != new.index.contents {
@@ -474,8 +482,19 @@ impl Engine {
 
     /// Right-hand pane: kind, size, modified and a preview.
     pub fn details(&self, path: &str, kind: Kind) -> Details {
+        let gen = self.details_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let with_preview = self.settings.read().preview;
-        preview::details(path, kind, with_preview)
+        if !(with_preview && kind == Kind::File && preview::heavy_preview(path)) {
+            return preview::details(path, kind, with_preview);
+        }
+        let _one_at_a_time = self.heavy_preview.lock();
+        if self.details_gen.load(Ordering::SeqCst) != gen {
+            // The user has moved on while this waited: give kind, size and date only.
+            let mut d = preview::details(path, kind, false);
+            d.stale = true;
+            return d;
+        }
+        preview::details(path, kind, true)
     }
 
     /// Open (or reveal) and remember it for "Rank by recent use".
@@ -812,7 +831,13 @@ impl Engine {
                 me.set_status(|s| s.content_building = true);
                 let progress = AtomicUsize::new(0);
                 let t = Instant::now();
-                if let Some(ci) = content::build_index(files, &me.paths.content_cache, &cancel, &progress) {
+                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| content::build_index(files, &me.paths.content_cache, &cancel, &progress)));
+                let built = built.unwrap_or_else(|_| {
+                    log::error!("building the document index failed; search inside documents is off until the next rescan");
+                    me.set_status(|s| s.content_building = false);
+                    None
+                });
+                if let Some(ci) = built {
                     log::info!("content index: {} documents in {:?}", ci.len(), t.elapsed());
                     // Hold the lock while checking, so a cancel can't slip in between.
                     let mut slot = me.content.write();
@@ -908,6 +933,34 @@ mod tests {
         // Details / preview pane.
         let d = e.details(&inv.path, Kind::File);
         assert_eq!((d.badge.as_str(), d.size.as_str(), d.kind_label.as_str()), ("PDF", "4 bytes", "Document"));
+        assert!(!d.stale);
+
+        // A document preview waiting behind another one is skipped once a newer selection arrives.
+        let guard = e.heavy_preview.lock();
+        let before = e.details_gen.load(Ordering::SeqCst);
+        let e1 = e.clone();
+        let p1 = inv.path.clone();
+        let waiting = std::thread::spawn(move || e1.details(&p1, Kind::File));
+        while e.details_gen.load(Ordering::SeqCst) == before {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = e.details(&root.join("notes.md").to_string_lossy(), Kind::File); // newer selection
+        drop(guard);
+        let skipped = waiting.join().unwrap();
+        assert!(skipped.stale);
+        assert_eq!(skipped.size, "4 bytes");
+
+        // A settings change that cannot be saved is not applied either.
+        let before = e.settings();
+        let mut wanted = before.clone();
+        wanted.index.hidden = !before.index.hidden;
+        let file = e.paths().settings_file.clone();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap(); // a folder where the file should be: saving fails
+        assert!(e.update_settings(wanted).is_err());
+        assert_eq!(e.settings(), before);
+        std::fs::remove_dir(&file).unwrap();
+        before.save(&file).unwrap();
 
         // Settings persist, and the cache makes the next start instant.
         e.shutdown();

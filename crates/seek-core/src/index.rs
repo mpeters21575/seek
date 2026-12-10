@@ -88,10 +88,19 @@ fn mask_bit(b: u8) -> u64 {
     }
 }
 
+/// Linux file systems are case-sensitive; Windows (NTFS) and macOS (APFS) are not.
+const FOLD_CASE: bool = !cfg!(target_os = "linux");
+
 fn name_key(parent: u32, name: &str) -> u64 {
+    name_key_with(parent, name, FOLD_CASE)
+}
+
+fn name_key_with(parent: u32, name: &str, fold: bool) -> u64 {
     let mut h = FxHasher::default();
     parent.hash(&mut h);
-    if name.is_ascii() {
+    if !fold {
+        h.write(name.as_bytes());
+    } else if name.is_ascii() {
         for b in name.bytes() {
             h.write_u8(b.to_ascii_lowercase());
         }
@@ -104,6 +113,13 @@ fn name_key(parent: u32, name: &str) -> u64 {
 }
 
 fn names_equal(a: &str, b: &str) -> bool {
+    names_equal_with(a, b, FOLD_CASE)
+}
+
+fn names_equal_with(a: &str, b: &str, fold: bool) -> bool {
+    if !fold {
+        return a == b;
+    }
     a.eq_ignore_ascii_case(b) || (!a.is_ascii() && a.to_lowercase() == b.to_lowercase())
 }
 
@@ -380,7 +396,9 @@ mod tests {
         let idx = sample();
         let sep = std::path::MAIN_SEPARATOR;
         assert_eq!(idx.path(2), format!("/home/u{sep}Documents{sep}Invoice.pdf"));
-        assert_eq!(idx.find_path("/home/u/Documents/invoice.PDF"), Some(2));
+        assert_eq!(idx.find_path("/home/u/Documents/Invoice.pdf"), Some(2));
+        let other_case = idx.find_path("/home/u/Documents/invoice.PDF");
+        assert_eq!(other_case, if FOLD_CASE { Some(2) } else { None });
         assert_eq!(idx.find_path("/home/u/Documents/Finance/taxes.xlsx"), Some(4));
         assert_eq!(idx.find_path("/home/u/nope"), None);
         assert_eq!(idx.find_path("/home/u"), Some(0));
@@ -399,6 +417,18 @@ mod tests {
         assert_eq!(c.len(), 3);
         assert_eq!(c.name(2), "Invoice.pdf");
         assert_eq!(c.meta(2).parent, 1);
+    }
+
+    #[test]
+    fn name_matching_follows_file_system_case_rules() {
+        // Case-sensitive (Linux): README and readme are different files.
+        assert_ne!(name_key_with(1, "README", false), name_key_with(1, "readme", false));
+        assert!(!names_equal_with("README", "readme", false));
+        assert!(names_equal_with("README", "README", false));
+        // Case-insensitive (Windows, macOS): the same file.
+        assert_eq!(name_key_with(1, "README", true), name_key_with(1, "readme", true));
+        assert_eq!(name_key_with(1, "Café", true), name_key_with(1, "CAFÉ", true));
+        assert!(names_equal_with("Café", "CAFÉ", true));
     }
 
     #[test]

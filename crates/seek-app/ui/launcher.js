@@ -336,7 +336,7 @@
     } catch (e) {
       return;
     }
-    detailCache.set(h.path, d);
+    if (!d.stale) detailCache.set(h.path, d); // a skipped preview must load again next time
     if (detailCache.size > 64) detailCache.delete(detailCache.keys().next().value);
     if (hits[sel] && hits[sel].path === h.path) applyDetails(h, d);
   }

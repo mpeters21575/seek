@@ -292,10 +292,11 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    // Malformed PDFs make the PDF parser panic; those are caught and skipped, so keep the log quiet.
+    // Malformed PDFs make the PDF parser panic; those are caught and skipped, so keep the
+    // log quiet about them. Every other panic is still reported.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if !std::thread::current().name().is_some_and(|n| n.starts_with("seek-content")) {
+        if !seek_core::content::in_pdf_parser() {
             default_hook(info);
         }
     }));
