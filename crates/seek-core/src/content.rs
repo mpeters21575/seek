@@ -704,82 +704,148 @@ impl ContentIndex {
     /// Build from string tokens (tests and small inputs).
     pub fn build(docs: Vec<(Doc, Vec<String>)>) -> ContentIndex {
         let mut words = Interner::default();
-        let docs = docs.into_iter().map(|(d, toks)| (d, toks.iter().map(|t| words.id(t)).collect())).collect();
-        Self::build_ids(words, docs)
-    }
-
-    /// Build from interned word ids. Each document's ids must be unique. Memory
-    /// during the build: 4 bytes per word-in-document on top of the inputs (a
-    /// counting sort, no (word, doc) pair list).
-    fn build_ids(words: Interner, docs: Vec<(Doc, Vec<u32>)>) -> ContentIndex {
-        let words = words.words;
-        let mut count = vec![0u32; words.len()];
-        for (_, toks) in &docs {
-            for &t in toks {
-                count[t as usize] += 1;
+        let docs: Vec<(Doc, Vec<u32>)> = docs.into_iter().map(|(d, toks)| (d, toks.iter().map(|t| words.id(t)).collect())).collect();
+        build_postings(&words, |visit| {
+            for (d, ids) in &docs {
+                visit(d, ids);
             }
-        }
-        // Sorted dictionary: prefixes are contiguous.
-        let mut order: Vec<u32> = (0..words.len() as u32).filter(|&w| count[w as usize] > 0).collect();
-        order.par_sort_unstable_by(|&a, &b| words[a as usize].cmp(&words[b as usize]));
-        let mut rank = vec![u32::MAX; words.len()];
-        let mut start = Vec::with_capacity(order.len() + 1);
-        let mut at = 0usize;
-        for (r, &w) in order.iter().enumerate() {
-            rank[w as usize] = r as u32;
-            start.push(at);
-            at += count[w as usize] as usize;
-        }
-        start.push(at);
-        drop(count);
-        // Documents are visited in order, so every posting list comes out sorted.
-        let mut flat = vec![0u32; at];
-        let mut cursor = start.clone();
-        let mut out_docs = Vec::with_capacity(docs.len());
-        for (di, (doc, toks)) in docs.into_iter().filter(|(_, t)| !t.is_empty()).enumerate() {
-            for t in toks {
-                let r = rank[t as usize] as usize;
-                flat[cursor[r]] = di as u32;
-                cursor[r] += 1;
-            }
-            out_docs.push(doc);
-        }
-        drop(cursor);
-        let mut offs = Vec::with_capacity(order.len() + 1);
-        let mut post = Vec::with_capacity(at + at / 2);
-        for r in 0..order.len() {
-            offs.push(post.len() as u32);
-            let mut prev = 0u32;
-            for &d in &flat[start[r]..start[r + 1]] {
-                put_varint(&mut post, (d - prev) as u64);
-                prev = d;
-            }
-        }
-        offs.push(post.len() as u32);
-        post.shrink_to_fit();
-        let mut words = words;
-        let dict: Vec<Box<str>> = order.iter().map(|&w| std::mem::take(&mut words[w as usize])).collect();
-        ContentIndex { dict, offs, post, docs: out_docs }
+            Ok(())
+        })
+        .expect("in-memory build cannot fail")
     }
 }
 
-/// Words stored once; documents refer to them by id.
+/// Turn documents (each a list of unique word ids) into the index. `pass` is called
+/// three times and must hand over the same documents in the same order each time,
+/// so they can be streamed from disk instead of held in memory. Memory: the
+/// finished postings plus about 24 bytes per distinct word.
+/// Something that hands over every document (with its word ids) once per call.
+type Pass<'a> = dyn FnMut(&mut dyn FnMut(&Doc, &[u32])) -> std::io::Result<()> + 'a;
+
+fn build_postings(words: &Interner, mut pass: impl FnMut(&mut dyn FnMut(&Doc, &[u32])) -> std::io::Result<()>) -> std::io::Result<ContentIndex> {
+    let n = words.len();
+    // Pass 1: how many documents use each word; keep the documents that have words.
+    let mut count = vec![0u32; n];
+    let mut out_docs = Vec::new();
+    pass(&mut |d, ids| {
+        if ids.is_empty() {
+            return;
+        }
+        for &t in ids {
+            if let Some(c) = count.get_mut(t as usize) {
+                *c += 1;
+            }
+        }
+        out_docs.push(d.clone());
+    })?;
+    // Sorted dictionary: prefixes are contiguous.
+    let mut order: Vec<u32> = (0..n as u32).filter(|&w| count[w as usize] > 0).collect();
+    drop(count);
+    order.par_sort_unstable_by(|&a, &b| words.get(a).cmp(words.get(b)));
+    let mut rank = vec![u32::MAX; n];
+    for (r, &w) in order.iter().enumerate() {
+        rank[w as usize] = r as u32;
+    }
+    let m = order.len();
+    // Documents are visited in order, so every posting list comes out sorted:
+    // store the gaps between document numbers as varints.
+    let each = |pass: &mut Pass, f: &mut dyn FnMut(usize, u32)| -> std::io::Result<u32> {
+        let mut di = 0u32;
+        pass(&mut |_, ids| {
+            if ids.is_empty() {
+                return;
+            }
+            for &t in ids {
+                match rank.get(t as usize) {
+                    Some(&r) if r != u32::MAX => f(r as usize, di),
+                    _ => {}
+                }
+            }
+            di += 1;
+        })?;
+        Ok(di)
+    };
+    // Pass 2: bytes each word's list takes.
+    let (mut last, mut len) = (vec![0u32; m], vec![0u32; m]);
+    let docs2 = each(&mut pass, &mut |r, di| {
+        len[r] += varint_len((di - last[r]) as u64);
+        last[r] = di;
+    })?;
+    let too_big = || std::io::Error::other("document index over 4 GB");
+    let mut offs = Vec::with_capacity(m + 1);
+    let mut at = 0u64;
+    for &l in &len {
+        offs.push(u32::try_from(at).map_err(|_| too_big())?);
+        at += l as u64;
+    }
+    offs.push(u32::try_from(at).map_err(|_| too_big())?);
+    drop(len);
+    // Pass 3: write them.
+    let mut post = vec![0u8; at as usize];
+    let mut cursor: Vec<u32> = offs[..m].to_vec();
+    last.fill(0);
+    let docs3 = each(&mut pass, &mut |r, di| {
+        let mut v = (di - last[r]) as u64;
+        last[r] = di;
+        let c = &mut cursor[r];
+        while v >= 0x80 {
+            post[*c as usize] = (v as u8) | 0x80;
+            *c += 1;
+            v >>= 7;
+        }
+        post[*c as usize] = v as u8;
+        *c += 1;
+    })?;
+    if docs2 as usize != out_docs.len() || docs3 as usize != out_docs.len() || cursor.iter().zip(&offs[1..]).any(|(c, o)| c != o) {
+        return Err(std::io::Error::other("documents changed between passes"));
+    }
+    let dict: Vec<Box<str>> = order.iter().map(|&w| Box::from(words.get(w))).collect();
+    Ok(ContentIndex { dict, offs, post, docs: out_docs })
+}
+
+fn varint_len(v: u64) -> u32 {
+    (64 - (v | 1).leading_zeros()).div_ceil(7)
+}
+
+/// Words stored once, back to back in one string; documents refer to them by id.
 #[derive(Default)]
 struct Interner {
-    map: FxHashMap<Box<str>, u32>,
-    words: Vec<Box<str>>,
+    text: String,
+    spans: Vec<(u32, u32)>,
+    table: hashbrown::HashTable<u32>,
+}
+
+fn fx(s: &str) -> u64 {
+    use std::hash::BuildHasher;
+    rustc_hash::FxBuildHasher.hash_one(s)
 }
 
 impl Interner {
+    fn len(&self) -> usize {
+        self.spans.len()
+    }
+
+    fn get(&self, id: u32) -> &str {
+        let (o, l) = self.spans[id as usize];
+        &self.text[o as usize..(o + l) as usize]
+    }
+
     fn id(&mut self, w: &str) -> u32 {
-        if let Some(&id) = self.map.get(w) {
-            return id;
+        let Interner { text, spans, table } = self;
+        let word = |i: &u32| {
+            let (o, l) = spans[*i as usize];
+            &text[o as usize..(o + l) as usize]
+        };
+        match table.entry(fx(w), |i| word(i) == w, |i| fx(word(i))) {
+            hashbrown::hash_table::Entry::Occupied(e) => *e.get(),
+            hashbrown::hash_table::Entry::Vacant(v) => {
+                let id = spans.len() as u32;
+                spans.push((text.len() as u32, w.len() as u32));
+                text.push_str(w);
+                v.insert(id);
+                id
+            }
         }
-        let id = self.words.len() as u32;
-        let b: Box<str> = w.into();
-        self.words.push(b.clone());
-        self.map.insert(b, id);
-        id
     }
 }
 
@@ -868,8 +934,9 @@ impl ContentIndex {
             offs.push(u32::try_from(r.varint()?).ok()?);
         }
         let npost = r.varint()? as usize;
-        let post = r.take(npost)?.to_vec();
-        if offs.windows(2).any(|w| w[0] > w[1]) || offs.last().is_some_and(|&l| l as usize > post.len()) {
+        let post_at = r.p;
+        r.take(npost)?;
+        if offs.windows(2).any(|w| w[0] > w[1]) || offs.last().is_some_and(|&l| l as usize > npost) {
             return None;
         }
         let ndocs = r.varint()? as usize;
@@ -882,6 +949,12 @@ impl ContentIndex {
             let mtime = r.i64()?;
             docs.push(Doc { path, mtime });
         }
+        // The postings are most of the file: keep them in the buffer that was read
+        // (moved to the front) instead of copying, so loading needs no second copy.
+        let mut post = data;
+        post.truncate(post_at + npost);
+        post.drain(..post_at);
+        post.shrink_to_fit();
         Some(ContentIndex { dict, offs, post, docs })
     }
 }
@@ -889,83 +962,206 @@ impl ContentIndex {
 const CACHE_MAGIC: &[u8; 8] = b"SEEKTXT\0";
 /// 2: documents were cut at 3,000 words in version 1, so re-read them whole.
 /// 3: Excel files gained numbers and inline text, so re-read them.
-const CACHE_VERSION: u32 = 3;
+/// 4: documents first, then the words, then a trailer, so it can be written while
+///    documents are read. Version 3 files are still read (same content).
+const CACHE_VERSION: u32 = 4;
+const CACHE_HEAD: u64 = 12;
 
-/// The previous run's words, by path: (modified time, ids into `words`).
+/// The previous run's words, by path, kept as the raw file: a document's word ids
+/// are decoded only when it is reused.
 #[derive(Default)]
-struct Cached {
-    words: Vec<Box<str>>,
-    docs: FxHashMap<String, (i64, Vec<u32>)>,
+struct OldCache {
+    data: Vec<u8>,
+    /// (offset, length) of each word in `data`.
+    words: Vec<(u32, u32)>,
+    /// Path → (modified time, offset of its word count in `data`).
+    docs: FxHashMap<Box<str>, (i64, usize)>,
 }
 
-fn load_cache(path: &Path) -> Cached {
-    let Ok(data) = std::fs::read(path) else { return Cached::default() };
-    let parse = || -> Option<Cached> {
-        let mut r = Reader { d: &data, p: 0 };
-        if r.take(8)? != CACHE_MAGIC || r.u32()? != CACHE_VERSION {
-            return None;
-        }
-        // Counts come from the file: never reserve more than its size allows.
-        let nwords = r.varint()? as usize;
-        let mut words = Vec::with_capacity(nwords.min(data.len() / 2));
-        for _ in 0..nwords {
-            words.push(Box::<str>::from(r.str()?));
-        }
-        let ndocs = r.varint()? as usize;
-        let mut docs = FxHashMap::default();
-        docs.reserve(ndocs.min(data.len() / 10).min(MAX_DOCS));
-        for _ in 0..ndocs {
-            let path = r.str()?.to_string();
-            let mtime = r.i64()?;
-            let n = r.varint()? as usize;
-            let mut toks = Vec::with_capacity(n.min(MAX_TOKENS_PER_DOC).min(data.len()));
-            for _ in 0..n {
-                let id = r.varint()?;
-                if id >= words.len() as u64 {
-                    return None;
-                }
-                toks.push(id as u32);
+impl OldCache {
+    fn open(path: &Path) -> OldCache {
+        let Ok(data) = std::fs::read(path) else { return OldCache::default() };
+        type Parsed = (Vec<(u32, u32)>, FxHashMap<Box<str>, (i64, usize)>);
+        let parse = |data: &[u8]| -> Option<Parsed> {
+            if data.len() > u32::MAX as usize {
+                return None;
             }
-            docs.insert(path, (mtime, toks));
+            let mut r = Reader { d: data, p: 0 };
+            if r.take(8)? != CACHE_MAGIC {
+                return None;
+            }
+            let version = r.u32()?;
+            let read_words = |r: &mut Reader| -> Option<Vec<(u32, u32)>> {
+                // Counts come from the file: never reserve more than its size allows.
+                let n = r.varint()? as usize;
+                let mut words = Vec::with_capacity(n.min(data.len() / 2));
+                for _ in 0..n {
+                    let w = r.str()?;
+                    words.push(((r.p - w.len()) as u32, w.len() as u32));
+                }
+                Some(words)
+            };
+            let read_docs = |r: &mut Reader, n: usize, nwords: usize| -> Option<FxHashMap<Box<str>, (i64, usize)>> {
+                let mut docs = FxHashMap::default();
+                docs.reserve(n.min(data.len() / 10).min(MAX_DOCS));
+                for _ in 0..n {
+                    let path = r.str()?;
+                    let mtime = r.i64()?;
+                    let at = r.p;
+                    for _ in 0..r.varint()? {
+                        if r.varint()? >= nwords as u64 {
+                            return None;
+                        }
+                    }
+                    docs.insert(path.into(), (mtime, at));
+                }
+                Some(docs)
+            };
+            match version {
+                3 => {
+                    let words = read_words(&mut r)?;
+                    let n = r.varint()? as usize;
+                    let docs = read_docs(&mut r, n, words.len())?;
+                    Some((words, docs))
+                }
+                CACHE_VERSION => {
+                    let tail = data.len().checked_sub(16)?;
+                    let mut t = Reader { d: data, p: tail };
+                    let (ndocs, words_at) = (t.u64()? as usize, t.u64()? as usize);
+                    if words_at < CACHE_HEAD as usize || words_at > tail {
+                        return None;
+                    }
+                    let words = read_words(&mut Reader { d: &data[..tail], p: words_at })?;
+                    let docs = read_docs(&mut Reader { d: &data[..words_at], p: CACHE_HEAD as usize }, ndocs, words.len())?;
+                    Some((words, docs))
+                }
+                _ => None,
+            }
+        };
+        match parse(&data) {
+            Some((words, docs)) => OldCache { data, words, docs },
+            None => OldCache::default(),
         }
-        Some(Cached { words, docs })
-    };
-    parse().unwrap_or_default()
+    }
+
+    fn word(&self, id: u32) -> &str {
+        let (o, l) = self.words[id as usize];
+        std::str::from_utf8(&self.data[o as usize..(o + l) as usize]).unwrap_or("")
+    }
+
+    /// Word ids of the document whose count starts at `at` (checked when opened).
+    fn ids(&self, at: usize, out: &mut Vec<u32>) {
+        out.clear();
+        let mut r = Reader { d: &self.data, p: at };
+        let n = r.varint().unwrap_or(0);
+        for _ in 0..n {
+            out.push(r.varint().unwrap_or(0) as u32);
+        }
+    }
 }
 
-fn save_cache(path: &Path, words: &[Box<str>], docs: &[(Doc, Vec<u32>)]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("bin.tmp");
-    let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
-    let mut buf = Vec::with_capacity(1 << 16);
-    buf.extend_from_slice(CACHE_MAGIC);
-    buf.extend_from_slice(&CACHE_VERSION.to_le_bytes());
-    put_varint(&mut buf, words.len() as u64);
-    for w in words {
-        put_str(&mut buf, w);
-        if buf.len() > 1 << 15 {
-            f.write_all(&buf)?;
-            buf.clear();
+/// Writes the cache while documents are read: one record per document, then the
+/// words, then (document count, where the words start).
+struct CacheWriter {
+    f: std::io::BufWriter<std::fs::File>,
+    buf: Vec<u8>,
+    at: u64,
+    docs: u64,
+}
+
+impl CacheWriter {
+    fn create(path: &Path) -> std::io::Result<CacheWriter> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
         }
+        let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
+        f.write_all(CACHE_MAGIC)?;
+        f.write_all(&CACHE_VERSION.to_le_bytes())?;
+        Ok(CacheWriter { f, buf: Vec::with_capacity(1 << 16), at: CACHE_HEAD, docs: 0 })
     }
-    put_varint(&mut buf, docs.len() as u64);
-    for (d, toks) in docs {
-        put_str(&mut buf, &d.path);
-        buf.extend_from_slice(&d.mtime.to_le_bytes());
-        put_varint(&mut buf, toks.len() as u64);
-        for &t in toks {
-            put_varint(&mut buf, t as u64);
+
+    fn doc(&mut self, path: &str, mtime: i64, ids: &[u32]) -> std::io::Result<()> {
+        self.buf.clear();
+        put_str(&mut self.buf, path);
+        self.buf.extend_from_slice(&mtime.to_le_bytes());
+        put_varint(&mut self.buf, ids.len() as u64);
+        for &t in ids {
+            put_varint(&mut self.buf, t as u64);
         }
-        if buf.len() > 1 << 15 {
-            f.write_all(&buf)?;
-            buf.clear();
-        }
+        self.f.write_all(&self.buf)?;
+        self.at += self.buf.len() as u64;
+        self.docs += 1;
+        Ok(())
     }
-    f.write_all(&buf)?;
-    f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-    std::fs::rename(&tmp, path)
+
+    fn finish(mut self, words: &Interner) -> std::io::Result<()> {
+        let words_at = self.at;
+        self.buf.clear();
+        put_varint(&mut self.buf, words.len() as u64);
+        for i in 0..words.len() as u32 {
+            put_str(&mut self.buf, words.get(i));
+            if self.buf.len() > 1 << 15 {
+                self.f.write_all(&self.buf)?;
+                self.buf.clear();
+            }
+        }
+        self.buf.extend_from_slice(&self.docs.to_le_bytes());
+        self.buf.extend_from_slice(&words_at.to_le_bytes());
+        self.f.write_all(&self.buf)?;
+        self.f.into_inner().map_err(|e| e.into_error())?.sync_all()
+    }
+}
+
+/// Hand every document record of a version-4 cache file to `visit`, in file order.
+fn read_records(path: &Path, visit: &mut dyn FnMut(&Doc, &[u32])) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let bad = || std::io::Error::other("damaged cache");
+    let mut f = std::fs::File::open(path)?;
+    f.seek(SeekFrom::End(-16))?;
+    let mut tail = [0u8; 16];
+    f.read_exact(&mut tail)?;
+    let ndocs = u64::from_le_bytes(tail[..8].try_into().unwrap());
+    let end = u64::from_le_bytes(tail[8..].try_into().unwrap());
+    f.seek(SeekFrom::Start(CACHE_HEAD))?;
+    let mut f = f.take(end.saturating_sub(CACHE_HEAD));
+    // Read in blocks; a record is parsed from the block once it is wholly inside.
+    let mut buf: Vec<u8> = Vec::with_capacity(1 << 20);
+    let mut p = 0usize;
+    let mut doc = Doc { path: String::new(), mtime: 0 };
+    let mut ids = Vec::new();
+    for _ in 0..ndocs {
+        loop {
+            let mut r = Reader { d: &buf, p };
+            let parsed = (|| {
+                let path = r.str()?;
+                let mtime = r.i64()?;
+                doc.path.clear();
+                doc.path.push_str(path);
+                doc.mtime = mtime;
+                ids.clear();
+                for _ in 0..r.varint()? {
+                    ids.push(u32::try_from(r.varint()?).ok()?);
+                }
+                Some(r.p)
+            })();
+            if let Some(next) = parsed {
+                p = next;
+                break;
+            }
+            // Incomplete: move the rest to the front and read more.
+            buf.drain(..p);
+            p = 0;
+            let had = buf.len();
+            let want = (had * 2).max(1 << 20);
+            buf.reserve(want);
+            let got = (&mut f).take(want as u64).read_to_end(&mut buf)?;
+            if got == 0 {
+                return Err(bad());
+            }
+        }
+        visit(&doc, &ids);
+    }
+    Ok(())
 }
 
 /// Document list handed to the worker process: one `mtime<TAB>path` per line.
@@ -998,75 +1194,112 @@ pub fn run_worker(list: &Path, cache: &Path, out: &Path) -> bool {
 /// Extract (or reuse cached) text for `files` and build the index.
 /// Runs on a small dedicated pool so it never competes with search.
 ///
-/// Files are read in chunks: a chunk's words exist as strings only until they are
-/// interned, so peak memory is the interned dictionary plus 4 bytes per
-/// word-in-document, not one heap string per word.
+/// Memory stays close to the size of the result: a few documents are read at a
+/// time, each one's words are interned and written straight to the new cache file,
+/// and the index is then built from that file (see [`build_postings`]). The
+/// previous cache is kept as raw bytes and decoded per document when reused.
 pub fn build_index(files: Vec<Doc>, cache: &Path, cancel: &AtomicBool, progress: &AtomicUsize) -> Option<ContentIndex> {
-    let mut old = load_cache(cache);
+    let old = OldCache::open(cache);
     let threads = (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) / 4).max(1);
     // Large stacks: deeply nested PDFs recurse deeply in the parser, and a stack
     // overflow aborts the whole process (catch_unwind cannot stop it).
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).stack_size(64 << 20).thread_name(|i| format!("seek-content-{i}")).build().ok()?;
     let mut files = files;
     files.truncate(MAX_DOCS);
+    let tmp = cache.with_extension("bin.tmp");
+    let fail = |what: &str, e: std::io::Error| {
+        log::warn!("content cache: {what}: {e}");
+        let _ = std::fs::remove_file(&tmp);
+        None
+    };
+    let mut out = match CacheWriter::create(&tmp) {
+        Ok(w) => w,
+        Err(e) => return fail("create", e),
+    };
     let mut words = Interner::default();
     let mut old_map = vec![u32::MAX; old.words.len()];
-    let mut docs: Vec<(Doc, Vec<u32>)> = Vec::with_capacity(files.len());
+    let (mut ids, mut old_ids) = (Vec::new(), Vec::new());
+    enum Got {
+        Cached(usize),
+        Read(Vec<String>),
+        Skip,
+    }
+    // Small chunks: a chunk's words are held as separate strings until interned.
+    let chunk_len = threads * 8;
     let mut files = files.into_iter().peekable();
     while files.peek().is_some() {
         if cancel.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(&tmp);
             return None;
         }
-        let chunk: Vec<Doc> = files.by_ref().take(256).collect();
-        // `None`: unchanged since the cached run.
-        let read: Vec<(Doc, Option<Vec<String>>)> = pool.install(|| {
+        let chunk: Vec<Doc> = files.by_ref().take(chunk_len).collect();
+        let read: Vec<(Doc, Got)> = pool.install(|| {
             chunk
                 .into_par_iter()
                 .map(|d| {
                     progress.fetch_add(1, Ordering::Relaxed);
-                    if cancel.load(Ordering::Relaxed) || old.docs.get(&d.path).is_some_and(|(mt, _)| *mt == d.mtime) {
-                        return (d, None);
+                    if cancel.load(Ordering::Relaxed) {
+                        return (d, Got::Skip);
+                    }
+                    if let Some(&(mt, at)) = old.docs.get(d.path.as_str()) {
+                        if mt == d.mtime {
+                            return (d, Got::Cached(at));
+                        }
+                    }
+                    let path = Path::new(&d.path);
+                    // Online-only (OneDrive, SharePoint): reading would download it. Not
+                    // cached either, so it is read once it is on this computer.
+                    if crate::walk::cloud_only(path) {
+                        return (d, Got::Skip);
                     }
                     // Files with no text (scanned PDFs) or that fail to parse are kept with an
                     // empty word list, so they are not parsed again until they change.
                     let mut toks = Vec::new();
-                    if let Some(text) = Path::new(&d.path).extension().and_then(|e| extract(Path::new(&d.path), &e.to_string_lossy().to_lowercase())) {
+                    if let Some(text) = path.extension().and_then(|e| extract(path, &e.to_string_lossy().to_lowercase())) {
                         tokenize(&text, &mut toks);
                     }
-                    (d, Some(toks))
+                    (d, Got::Read(toks))
                 })
                 .collect()
         });
-        for (d, toks) in read {
-            let ids = match toks {
-                Some(toks) => toks.iter().map(|t| words.id(t)).collect(),
-                None => match old.docs.remove(&d.path) {
-                    Some((_, ids)) => ids
-                        .into_iter()
-                        .map(|o| {
-                            let slot = &mut old_map[o as usize];
-                            if *slot == u32::MAX {
-                                *slot = words.id(&old.words[o as usize]);
-                            }
-                            *slot
-                        })
-                        .collect(),
-                    None => continue, // cancelled mid-chunk
-                },
-            };
-            docs.push((d, ids));
+        for (d, got) in read {
+            ids.clear();
+            match got {
+                Got::Read(toks) => ids.extend(toks.iter().map(|t| words.id(t))),
+                Got::Cached(at) => {
+                    old.ids(at, &mut old_ids);
+                    for &o in &old_ids {
+                        let slot = &mut old_map[o as usize];
+                        if *slot == u32::MAX {
+                            *slot = words.id(old.word(o));
+                        }
+                        ids.push(*slot);
+                    }
+                }
+                Got::Skip => continue,
+            }
+            if let Err(e) = out.doc(&d.path, d.mtime, &ids) {
+                return fail("write", e);
+            }
         }
     }
     drop(old);
     drop(old_map);
     if cancel.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_file(&tmp);
         return None;
     }
-    words.map = FxHashMap::default(); // only `words` is needed from here on
-    if let Err(e) = save_cache(cache, &words.words, &docs) {
-        log::warn!("could not save content cache: {e}");
+    words.table = hashbrown::HashTable::new(); // only the words themselves are needed from here on
+    if let Err(e) = out.finish(&words).and_then(|_| std::fs::rename(&tmp, cache)) {
+        return fail("save", e);
     }
-    Some(ContentIndex::build_ids(words, docs))
+    match build_postings(&words, |visit| read_records(cache, visit)) {
+        Ok(ci) => Some(ci),
+        Err(e) => {
+            log::warn!("building the document index from {}: {e}", cache.display());
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1138,10 +1371,55 @@ mod tests {
         let ci = build_index(files.clone(), &cache, &c, &p).unwrap();
         assert!(ci.is_empty());
         // Kept in the cache with no words, at the same modified time.
-        assert_eq!(load_cache(&cache).docs.get(&files[0].path), Some(&(5, Vec::new())));
+        let old = OldCache::open(&cache);
+        let &(mtime, at) = old.docs.get(files[0].path.as_str()).unwrap();
+        let mut ids = vec![1];
+        old.ids(at, &mut ids);
+        assert_eq!((mtime, ids), (5, Vec::new()));
         // Not read again: replace the file's text without changing the recorded mtime.
         std::fs::write(&empty, "zanzibar").unwrap();
         assert!(build_index(files, &cache, &c, &p).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cache_reuse_changes_and_version_3() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a.md"), d.path().join("b.md"));
+        std::fs::write(&a, "alpha shared words").unwrap();
+        std::fs::write(&b, "bravo shared words").unwrap();
+        let cache = d.path().join("c.bin");
+        let (c, n) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let doc = |p: &Path, mtime| Doc { path: p.to_string_lossy().into(), mtime };
+        let ci = build_index(vec![doc(&a, 1), doc(&b, 1)], &cache, &c, &n).unwrap();
+        assert_eq!(ci.query(&["shared".into()], 10), (2, vec![0, 1]));
+        // b changed (new time): read again; a comes from the cache.
+        std::fs::write(&a, "ignored, a is cached").unwrap();
+        std::fs::write(&b, "charlie only").unwrap();
+        let ci = build_index(vec![doc(&a, 1), doc(&b, 2)], &cache, &c, &n).unwrap();
+        assert_eq!(ci.query(&["alpha".into()], 10), (1, vec![0]));
+        assert_eq!(ci.query(&["charlie".into()], 10), (1, vec![1]));
+        assert_eq!(ci.query(&["bravo".into()], 10).0, 0);
+        assert_eq!(ci.query(&["shared".into()], 10), (1, vec![0]));
+
+        // A version 3 cache (words first, then documents) from the previous release is reused.
+        let mut v3 = CACHE_MAGIC.to_vec();
+        v3.extend_from_slice(&3u32.to_le_bytes());
+        put_varint(&mut v3, 2);
+        put_str(&mut v3, "zulu");
+        put_str(&mut v3, "yankee");
+        put_varint(&mut v3, 1);
+        put_str(&mut v3, &a.to_string_lossy());
+        v3.extend_from_slice(&9i64.to_le_bytes());
+        put_varint(&mut v3, 2);
+        put_varint(&mut v3, 1);
+        put_varint(&mut v3, 0);
+        std::fs::write(&cache, v3).unwrap();
+        let ci = build_index(vec![doc(&a, 9)], &cache, &c, &n).unwrap();
+        assert_eq!(ci.query(&["yank".into(), "zulu".into()], 10), (1, vec![0]));
+        // ...and rewritten as version 4.
+        assert_eq!(&std::fs::read(&cache).unwrap()[8..12], &CACHE_VERSION.to_le_bytes());
+        let ci = build_index(vec![doc(&a, 9)], &cache, &c, &n).unwrap();
+        assert_eq!(ci.query(&["zulu".into()], 10).0, 1);
     }
 
     #[test]

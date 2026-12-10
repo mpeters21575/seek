@@ -82,7 +82,7 @@ pub struct Status {
 enum Cmd {
     Paths(Vec<PathBuf>),
     /// `true`: list every folder again; `false`: only folders that changed.
-    Rescan(bool),
+    Rescan(bool, Net),
     Content,
     Shutdown(Sender<()>),
 }
@@ -107,7 +107,89 @@ struct Cand {
     path: String,
 }
 
+/// What a scan does with network shares (see [`drives::is_remote`]).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Net {
+    /// Keep what the index has; list a share only if it was never listed with these settings.
+    Keep,
+    /// List the shares whose weekly scan is due.
+    Due,
+    /// List every share again ("Full re-index", or what to index changed).
+    All,
+}
+
+/// How often a network share is listed again: about weekly, at a random hour so
+/// the clients of one file server don't all come at once.
+#[cfg(not(test))]
+const NET_RESCAN: (i64, i64) = (7 * 86_400, 2 * 86_400);
+#[cfg(test)]
+const NET_RESCAN: (i64, i64) = (3600, 1);
+/// How often to check whether a share is due (the first check comes later after start-up).
+const NET_CHECK: Duration = Duration::from_secs(3600);
+
+/// When each network root was last listed, and with which index settings. Kept in
+/// the index folder next to the index, which holds what was found.
+#[derive(Default, Clone)]
+struct NetScans(rustc_hash::FxHashMap<String, NetScan>);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NetScan {
+    scanned: i64,
+    due: i64,
+    fingerprint: u64,
+}
+
+/// A number that differs between clients and runs (no `rand` dependency needed).
+fn jitter(range: i64) -> i64 {
+    use std::hash::{BuildHasher, Hash, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    std::time::SystemTime::now().hash(&mut h);
+    std::process::id().hash(&mut h);
+    (h.finish() % range.max(1) as u64) as i64
+}
+
+impl NetScans {
+    fn load(path: &Path) -> NetScans {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        NetScans(
+            text.lines()
+                .filter_map(|l| {
+                    let mut f = l.splitn(4, '\t');
+                    let scan = NetScan { scanned: f.next()?.parse().ok()?, due: f.next()?.parse().ok()?, fingerprint: f.next()?.parse().ok()? };
+                    Some((f.next()?.to_string(), scan))
+                })
+                .collect(),
+        )
+    }
+
+    fn save(&self, path: &Path) {
+        let text: String = self.0.iter().map(|(p, n)| format!("{}\t{}\t{}\t{p}\n", n.scanned, n.due, n.fingerprint)).collect();
+        let tmp = path.with_extension("txt.tmp");
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)) {
+            log::warn!("could not save {}: {e}", path.display());
+        }
+    }
+
+    /// Listed before with these settings (so the index has it).
+    fn known(&self, root: &str, fp: u64) -> bool {
+        self.0.get(root).is_some_and(|n| n.fingerprint == fp)
+    }
+
+    fn due(&self, root: &str, fp: u64, now: i64) -> bool {
+        self.0.get(root).is_none_or(|n| n.fingerprint != fp || n.due <= now)
+    }
+
+    fn record(&mut self, root: &str, fp: u64, now: i64) {
+        let (every, spread) = NET_RESCAN;
+        self.0.insert(root.to_string(), NetScan { scanned: now, due: now + every + jitter(spread), fingerprint: fp });
+    }
+}
+
 const INDEX_FILE: &str = "index.bin";
+const NET_FILE: &str = "network.txt";
 const CONTENT_FILE: &str = "content.bin";
 /// The finished document index, written by the worker process.
 const CONTENT_INDEX_FILE: &str = "content.idx";
@@ -138,7 +220,7 @@ fn check_index_dir(dir: &Path) -> std::io::Result<()> {
 /// Move the cache files to a new folder (rename, or copy + delete across drives).
 /// Nothing is rebuilt: the index in memory is unchanged, only where it is saved.
 fn move_caches(from: &Path, to: &Path) {
-    for name in [INDEX_FILE, CONTENT_FILE, CONTENT_INDEX_FILE] {
+    for name in [INDEX_FILE, CONTENT_FILE, CONTENT_INDEX_FILE, NET_FILE] {
         let (a, b) = (from.join(name), to.join(name));
         if !a.is_file() || a == b {
             continue;
@@ -193,6 +275,8 @@ pub struct Engine {
     /// Whether history paths outside the index still exist, checked off the search
     /// path (a disconnected network drive can block `exists()` for seconds).
     exists_cache: Mutex<rustc_hash::FxHashMap<String, (bool, Instant)>>,
+    /// Network roots: when each was last listed (loaded by `start`).
+    net_scans: Mutex<NetScans>,
 }
 
 /// Fold files with the same name (ignoring case) and the same size into one result:
@@ -306,6 +390,16 @@ pub fn resolve_roots(s: &Settings) -> Vec<String> {
     out
 }
 
+/// Would the settings index `root` if it were reachable? (A share that is offline
+/// is kept in the index only while the settings still ask for it.)
+fn root_allowed(s: &Settings, root: &str) -> bool {
+    let named = s.index.roots.iter().any(|r| {
+        let p = settings::normalize(&settings::expand(r)).to_string_lossy().into_owned();
+        p == root || settings::starts_with_path(root, &p)
+    });
+    named || (s.index.external && root.len() <= 3 && root.as_bytes().get(1) == Some(&b':'))
+}
+
 /// The resolved roots that are there only because of the external-drives switch.
 fn external_only(s: &Settings, roots: &[String]) -> Vec<String> {
     if !s.index.external {
@@ -352,6 +446,7 @@ impl Engine {
             scan_fingerprint: AtomicU64::new(0),
             scan_cancel: AtomicBool::new(false),
             exists_cache: Mutex::new(rustc_hash::FxHashMap::default()),
+            net_scans: Mutex::new(NetScans::default()),
             paths,
         })
     }
@@ -417,7 +512,12 @@ impl Engine {
     pub fn start(self: &Arc<Self>) {
         let fp = self.settings.read().index_fingerprint();
         let t = Instant::now();
-        if let Some(mut idx) = persist::load_index(&self.index_cache(), fp) {
+        let loaded = persist::load_index(&self.index_cache(), fp);
+        // Without the index the record of which shares were listed means nothing.
+        if loaded.is_some() {
+            *self.net_scans.lock() = NetScans::load(&self.index_dir().join(NET_FILE));
+        }
+        if let Some(mut idx) = loaded {
             idx.build_lookup();
             log::info!("loaded {} cached entries in {:?}", idx.live(), t.elapsed());
             *self.index.write() = idx;
@@ -500,7 +600,7 @@ impl Engine {
             move_caches(&old_dir, &new_dir);
         }
         if old.index_fingerprint() != new.index_fingerprint() {
-            let _ = self.tx.send(Cmd::Rescan(true));
+            let _ = self.tx.send(Cmd::Rescan(true, Net::All));
         } else if old.index.contents != new.index.contents {
             let _ = self.tx.send(Cmd::Content);
         }
@@ -509,8 +609,9 @@ impl Engine {
 
     /// Re-index. `full == false` lists only folders that changed since the last scan
     /// (falls back to a full scan when there is no earlier scan to compare with).
+    /// A full re-index also lists network shares again; a quick one leaves them.
     pub fn request_rescan(&self, full: bool) {
-        let _ = self.tx.send(Cmd::Rescan(full));
+        let _ = self.tx.send(Cmd::Rescan(full, if full { Net::All } else { Net::Keep }));
     }
 
     // ───────────────────────────── search ─────────────────────────────
@@ -890,7 +991,7 @@ impl Engine {
         let tx = self.tx.clone();
         let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
             Ok(ev) if ev.need_rescan() => {
-                let _ = tx.send(Cmd::Rescan(true));
+                let _ = tx.send(Cmd::Rescan(true, Net::Keep));
             }
             Ok(ev) if !matches!(ev.kind, notify::EventKind::Access(_)) && !ev.paths.is_empty() => {
                 let _ = tx.send(Cmd::Paths(ev.paths));
@@ -900,7 +1001,9 @@ impl Engine {
         })
         .ok()?;
         let mut any = false;
-        for r in roots {
+        // Not network shares: a recursive watch there is an open change request on the
+        // file server per client. Shares are listed again weekly instead.
+        for r in roots.iter().filter(|r| !drives::is_remote(r)) {
             match w.watch(Path::new(r), RecursiveMode::Recursive) {
                 Ok(()) => any = true,
                 Err(e) => log::warn!("cannot watch {r}: {e}"),
@@ -911,8 +1014,11 @@ impl Engine {
 
     fn indexer_loop(self: &Arc<Self>, rx: &Receiver<Cmd>) {
         let mut watcher: Option<notify::RecommendedWatcher> = None;
-        // Some(full) when a scan is due.
-        let mut need_scan: Option<bool> = Some(true);
+        // Some((full, network shares)) when a scan is due.
+        let mut need_scan: Option<(bool, Net)> = Some((true, Net::Keep));
+        let merge = |cur: Option<(bool, Net)>, full: bool, net: Net| Some(cur.map_or((full, net), |(f, n)| (f || full, n.max(net))));
+        // First check for due network shares a random while after start-up, not at login.
+        let mut next_net_check = Instant::now() + Duration::from_secs(600 + jitter(3600) as u64);
         let mut pending: FxHashSet<PathBuf> = FxHashSet::default();
         let mut first_pending = Instant::now();
         let mut last_event = Instant::now();
@@ -929,7 +1035,7 @@ impl Engine {
         let mut docs_changed_at: Option<Instant> = None;
 
         loop {
-            if let (Some(full), false) = (need_scan, self.stopping.load(Ordering::Relaxed)) {
+            if let (Some((full, net)), false) = (need_scan, self.stopping.load(Ordering::Relaxed)) {
                 need_scan = None;
                 let settings = self.settings();
                 let roots = resolve_roots(&settings);
@@ -943,7 +1049,7 @@ impl Engine {
                     s.roots = roots.iter().map(|r| display_path(r)).collect();
                     s.drives = drives;
                 });
-                if !self.full_scan(&settings, &roots, full) {
+                if !self.full_scan(&settings, &roots, full, net) {
                     continue; // stopped by shutdown
                 }
                 self.save_index();
@@ -963,7 +1069,7 @@ impl Engine {
                     pending.extend(ps);
                     last_event = Instant::now();
                 }
-                Ok(Cmd::Rescan(full)) => need_scan = Some(full || need_scan == Some(true)),
+                Ok(Cmd::Rescan(full, net)) => need_scan = merge(need_scan, full, net),
                 Ok(Cmd::Content) => self.spawn_content_build(),
                 Ok(Cmd::Shutdown(ack)) => {
                     if dirty || meta_dirty {
@@ -1010,7 +1116,20 @@ impl Engine {
                 if now != drives_seen {
                     drives_seen = now;
                     // New roots are walked in full, the rest only where folders changed.
-                    need_scan = Some(need_scan == Some(true));
+                    // Network shares that come and go (VPN) keep what the index has.
+                    need_scan = merge(need_scan, false, Net::Keep);
+                }
+            }
+            if Instant::now() >= next_net_check {
+                next_net_check = Instant::now() + NET_CHECK;
+                let fp = self.settings.read().index_fingerprint();
+                let now = unix_now();
+                let due = {
+                    let net = self.net_scans.lock();
+                    self.index.read().root_names().any(|r| drives::is_remote(r) && net.due(r, fp, now))
+                };
+                if due {
+                    need_scan = merge(need_scan, false, Net::Due);
                 }
             }
             if last_compact_check.elapsed() >= Duration::from_secs(10) {
@@ -1062,7 +1181,7 @@ impl Engine {
     }
 
     /// Returns false if stopped by shutdown (the old index is kept).
-    fn full_scan(&self, s: &Settings, roots: &[String], full: bool) -> bool {
+    fn full_scan(&self, s: &Settings, roots: &[String], full: bool, net: Net) -> bool {
         let t0 = Instant::now();
         let started = unix_now();
         let fp = s.index_fingerprint();
@@ -1071,6 +1190,34 @@ impl Engine {
         let prior = (!full && last_start != 0 && self.scan_fingerprint.load(Ordering::SeqCst) == fp && !self.index.read().is_empty())
             .then(|| walk::Prior::new(&self.index.read(), last_start));
         let quick = prior.is_some();
+        // Network shares: take them from the index unless they are due (or never listed
+        // with these settings). Shares that are offline (VPN off) are kept as well.
+        let mut net_scans = self.net_scans.lock().clone();
+        let now = unix_now();
+        let index_has = |r: &str| self.index.read().root_names().any(|x| x == r);
+        let keep = |r: &str| match net {
+            Net::Keep => net_scans.known(r, fp),
+            Net::Due => !net_scans.due(r, fp, now),
+            Net::All => false,
+        };
+        let mut plan: Vec<(String, bool)> = roots.iter().map(|r| (r.clone(), drives::is_remote(r) && keep(r) && index_has(r))).collect();
+        let offline: Vec<String> = self
+            .index
+            .read()
+            .root_names()
+            .filter(|r| !roots.iter().any(|x| x == r) && net != Net::All && drives::is_remote(r) && net_scans.known(r, fp) && root_allowed(s, r))
+            .map(str::to_string)
+            .collect();
+        plan.extend(offline.into_iter().map(|r| (r, true)));
+        let kept = plan.iter().any(|(_, k)| *k).then(|| match &prior {
+            Some(_) => None,
+            None => Some(walk::Prior::new(&self.index.read(), 0)),
+        });
+        let kept: Option<&walk::Prior> = match &kept {
+            Some(Some(p)) => Some(p),
+            Some(None) => prior.as_ref(),
+            None => None,
+        };
         let rules = Rules::new(&s.index.skip, s.index.hidden);
         let progress = AtomicUsize::new(0);
         let cancel = &self.scan_cancel;
@@ -1097,9 +1244,11 @@ impl Engine {
             let _done = Done(&done);
             let ctx = walk::WalkCtx { rules: &rules, progress: &progress, cancel };
             let out = self.index_pool.install(|| {
-                roots
-                    .par_iter()
-                    .map(|r| {
+                plan.par_iter()
+                    .map(|(r, keep)| {
+                        if let Some((p, id)) = kept.filter(|_| *keep).and_then(|p| Some((p, p.root(r)?))) {
+                            return (r.clone(), p.mtime(id), walk::from_prior(id, &ctx, p));
+                        }
                         let mtime = std::fs::metadata(r).map(|m| system_time_to_unix(m.modified())).unwrap_or(0);
                         let node = match &prior {
                             Some(p) if walk::dir_mtime_reliable(r) => walk::walk_quick(r, p.root(r), &ctx, p),
@@ -1114,6 +1263,18 @@ impl Engine {
         if cancel.load(Ordering::SeqCst) {
             self.set_status(|st| st.scanning = false);
             return false;
+        }
+        // Network shares that were listed now (and could be: an unreachable share
+        // lists nothing, and is tried again at the next scan).
+        let listed: Vec<&str> =
+            plan.iter().zip(&nodes).filter(|((r, keep), (_, _, node))| !keep && drives::is_remote(r) && !node.entries.is_empty()).map(|((r, _), _)| r.as_str()).collect();
+        if !listed.is_empty() {
+            for r in &listed {
+                net_scans.record(r, fp, started);
+            }
+            log::info!("listed network shares: {}", listed.join(", "));
+            net_scans.save(&self.index_dir().join(NET_FILE));
+            *self.net_scans.lock() = net_scans;
         }
         let (n, bytes) = nodes.iter().fold((roots.len(), roots.iter().map(|r| r.len()).sum::<usize>()), |(n, b), (_, _, node)| {
             let (a, c) = walk::count(node);
@@ -1306,12 +1467,16 @@ impl Engine {
         }
         let files: Vec<Doc> = {
             let idx = self.index.read();
+            // Never read documents on network shares: every client would pull every
+            // document from the file server. Their names are still indexed.
+            let remote: Vec<String> = idx.root_names().filter(|r| drives::is_remote(r)).map(str::to_string).collect();
             (0..idx.len() as u32)
                 .filter(|&id| {
                     let m = idx.meta(id);
                     m.kind() == Kind::File && m.flags & (F_DELETED | F_ROOT) == 0 && is_doc(idx.name(id))
                 })
                 .map(|id| Doc { path: idx.path(id), mtime: idx.meta(id).mtime })
+                .filter(|d| !remote.iter().any(|r| settings::starts_with_path(&d.path, r)))
                 .collect()
         };
         let me = self.clone();
@@ -1391,6 +1556,88 @@ mod tests {
         let mut roots = own.clone();
         roots.push("/somewhere/else".into());
         assert_eq!(external_only(&s, &roots), vec!["/somewhere/else".to_string()]);
+    }
+
+    #[test]
+    fn network_shares_by_name_only_and_not_rescanned_until_due() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (local, share) = (tmp.path().join("local"), tmp.path().join("share"));
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(share.join("Projects")).unwrap();
+        std::fs::write(local.join("mine.md"), "zanzibar local notes").unwrap();
+        std::fs::write(share.join("Projects/theirs.md"), "zanzibar server notes").unwrap();
+        let share_s = share.to_string_lossy().into_owned();
+        drives::test_remote::add(&share_s);
+        let paths = Paths::in_dirs(&tmp.path().join("cfg"), &tmp.path().join("cache"));
+        let mut s = Settings::default();
+        s.index.roots = vec![local.to_string_lossy().into(), share_s.clone()];
+        s.save(&paths.settings_file).unwrap();
+
+        let e = Engine::new(paths.clone());
+        e.start();
+        wait_for(&e, |s| !s.scanning && s.indexed >= 3 && s.content_docs >= 1 && !s.content_building);
+        // Names on the share are found; its documents are not read.
+        let r = e.search("theirs", Scope::All, 10).unwrap();
+        assert!(r.hits.iter().any(|h| h.name == "theirs.md"), "{:?}", r.hits);
+        let r = e.search("zanzibar", Scope::File, 10).unwrap();
+        let read: Vec<&str> = r.hits.iter().filter(|h| h.content).map(|h| h.name.as_str()).collect();
+        assert_eq!(read, vec!["mine.md"]);
+        assert_eq!(e.status().content_docs, 1);
+        let net = NetScans::load(&e.index_dir().join(NET_FILE));
+        assert!(net.known(&share_s, s.index_fingerprint()), "share listing recorded");
+
+        // A new file on the share: no watcher there, and a quick re-index keeps the
+        // share as it was (as does a drive or VPN coming back).
+        std::fs::write(share.join("Projects/later.txt"), "x").unwrap();
+        std::fs::write(local.join("local-later.txt"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        e.request_rescan(false);
+        std::thread::sleep(Duration::from_millis(300));
+        wait_for(&e, |s| !s.scanning);
+        let found = |q: &str| e.search(q, Scope::All, 10).unwrap().hits.iter().any(|h| h.name.starts_with(q));
+        assert!(found("local-later"));
+        assert!(!found("later"), "share not listed again before it is due");
+        // Offline (VPN off): what the index has from the share stays searchable.
+        let away = tmp.path().join("share-away");
+        std::fs::rename(&share, &away).unwrap();
+        e.request_rescan(false);
+        std::thread::sleep(Duration::from_millis(300));
+        wait_for(&e, |s| !s.scanning);
+        assert!(found("theirs"), "offline share kept");
+        std::fs::rename(&away, &share).unwrap();
+
+        // After a restart the share comes from the saved index, not from the server.
+        e.shutdown();
+        let e = Engine::new(paths.clone());
+        e.start();
+        std::thread::sleep(Duration::from_millis(300));
+        wait_for(&e, |s| !s.scanning && s.indexed >= 3);
+        let found = |q: &str| e.search(q, Scope::All, 10).unwrap().hits.iter().any(|h| h.name.starts_with(q));
+        assert!(found("theirs") && !found("later"));
+
+        // "Full re-index" lists it again.
+        e.request_rescan(true);
+        let t = Instant::now();
+        while !found("later") {
+            assert!(t.elapsed() < Duration::from_secs(20), "full re-index did not list the share");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        e.shutdown();
+    }
+
+    #[test]
+    fn net_scans_roundtrip_and_due() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join(NET_FILE);
+        let mut n = NetScans::default();
+        n.record(r"\\server\share", 7, 1000);
+        n.save(&f);
+        let n = NetScans::load(&f);
+        assert!(n.known(r"\\server\share", 7) && !n.known(r"\\server\share", 8));
+        assert!(!n.due(r"\\server\share", 7, 1000 + NET_RESCAN.0 - 1));
+        assert!(n.due(r"\\server\share", 7, 1000 + NET_RESCAN.0 + NET_RESCAN.1));
+        assert!(n.due(r"\\server\share", 8, 1001), "other settings: list again");
+        assert!(n.due(r"\\other\share", 7, 1001), "never listed");
     }
 
     #[test]

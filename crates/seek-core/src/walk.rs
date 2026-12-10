@@ -121,6 +121,32 @@ impl Prior {
     pub fn root(&self, path: &str) -> Option<u32> {
         self.roots.iter().find(|(p, _)| p == path).map(|&(_, id)| id)
     }
+
+    pub fn roots(&self) -> impl Iterator<Item = &str> {
+        self.roots.iter().map(|(p, _)| p.as_str())
+    }
+
+    pub fn mtime(&self, id: u32) -> i64 {
+        self.meta[id as usize].mtime
+    }
+}
+
+/// The subtree below `id` exactly as the previous index has it, without touching
+/// the disk (network shares between their weekly scans, or while offline).
+pub fn from_prior(id: u32, ctx: &WalkCtx, prior: &Prior) -> Node {
+    let mut entries = Vec::new();
+    let mut subdirs = Vec::new();
+    for &k in prior.children(id) {
+        let m = &prior.meta[k as usize];
+        let is_dir = m.kind() == Kind::Folder;
+        if is_dir && !m.is(F_LINK) {
+            subdirs.push((entries.len() as u32, k));
+        }
+        entries.push(RawEntry { name: prior.name(k).to_string(), is_dir, mtime: m.mtime, size: m.size, hidden: m.is(F_HIDDEN), link: m.is(F_LINK) });
+    }
+    ctx.progress.fetch_add(entries.len(), Ordering::Relaxed);
+    let children = subdirs.into_iter().map(|(i, k)| (i, from_prior(k, ctx, prior))).collect();
+    Node { entries, children, mtime: None }
 }
 
 /// Incremental walk of `dir`; `old` is its id in `prior` (None: new folder, list everything).
@@ -357,11 +383,35 @@ pub mod win {
         Some(String::from_utf16_lossy(&fs[..len]))
     }
 
+    pub fn cloud_only(path: &str) -> bool {
+        use windows_sys::Win32::Storage::FileSystem::{GetFileAttributesW, INVALID_FILE_ATTRIBUTES};
+        const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+        const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x4_0000;
+        const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+        let p = wide(path);
+        // SAFETY: NUL-terminated wide string.
+        let a = unsafe { GetFileAttributesW(p.as_ptr()) };
+        a != INVALID_FILE_ATTRIBUTES && a & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0
+    }
+
     /// Hidden/system attribute for a single path (used for live updates).
     pub fn is_hidden(path: &str) -> bool {
         use std::os::windows::fs::MetadataExt;
         std::fs::symlink_metadata(path).map(|m| m.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0).unwrap_or(false)
     }
+}
+
+/// An online-only file (OneDrive, SharePoint and other cloud sync folders): its
+/// contents are not on this computer, and reading them would download the file.
+/// Checks the attributes only, which never downloads anything.
+#[cfg(windows)]
+pub fn cloud_only(path: &std::path::Path) -> bool {
+    win::cloud_only(&path.to_string_lossy())
+}
+
+#[cfg(not(windows))]
+pub fn cloud_only(_path: &std::path::Path) -> bool {
+    false
 }
 
 /// Hidden check for one path, platform-aware.

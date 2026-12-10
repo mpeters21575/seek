@@ -3849,6 +3849,7 @@ dependencies = [
  "crossbeam-channel",
  "dirs 5.0.1",
  "flate2",
+ "hashbrown 0.17.2",
  "log",
  "lopdf",
  "mimalloc",
