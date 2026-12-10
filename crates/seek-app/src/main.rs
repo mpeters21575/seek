@@ -3,6 +3,7 @@
 
 mod autostart;
 mod hotkey;
+mod update;
 #[cfg(windows)]
 mod win;
 
@@ -42,6 +43,12 @@ struct AppState {
     shortcut: Mutex<Option<Shortcut>>,
     #[cfg(windows)]
     double_tap: Mutex<Option<win::DoubleTap>>,
+    /// A newer release found by the update check.
+    update: Mutex<Option<update::Available>>,
+    /// An update is being downloaded and installed.
+    updating: std::sync::atomic::AtomicBool,
+    /// This process was started by an update (shown once in the launcher).
+    just_updated: bool,
 }
 
 #[derive(Serialize)]
@@ -57,6 +64,7 @@ struct StateView {
     platform: &'static str,
     /// Starts at login (read from the OS start-up list, not from settings.toml).
     autostart: bool,
+    version: &'static str,
 }
 
 fn state_view(engine: &Engine) -> StateView {
@@ -68,6 +76,7 @@ fn state_view(engine: &Engine) -> StateView {
         status: engine.status(),
         platform: std::env::consts::OS,
         autostart: autostart::is_enabled(),
+        version: env!("CARGO_PKG_VERSION"),
     }
 }
 
@@ -563,6 +572,12 @@ async fn open_index_folder(state: State<'_, AppState>) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+/// `true` once, in the first launcher after an update ("Updated to Seek x.y.z").
+#[tauri::command]
+async fn just_updated(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.just_updated)
+}
+
 /// Returns whether Seek now starts at login.
 #[tauri::command]
 async fn set_autostart(enabled: bool) -> Result<bool, String> {
@@ -574,6 +589,106 @@ async fn set_autostart(enabled: bool) -> Result<bool, String> {
 async fn rescan(state: State<'_, AppState>, full: Option<bool>) -> Result<(), String> {
     state.engine.request_rescan(full.unwrap_or(false));
     Ok(())
+}
+
+// ───────────────────────────── updates ─────────────────────────────
+
+/// First check shortly after start (not during login rush), then every few hours.
+const UPDATE_FIRST_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
+const UPDATE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+
+fn start_update_checks(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        update::clean_up();
+        std::thread::sleep(UPDATE_FIRST_CHECK);
+        loop {
+            if app.state::<AppState>().engine.settings().check_updates {
+                match update::check() {
+                    Ok(found) => set_update(&app, found),
+                    Err(e) => log::info!("update check: {e}"),
+                }
+            }
+            std::thread::sleep(UPDATE_INTERVAL);
+        }
+    });
+}
+
+fn set_update(app: &AppHandle, found: Option<update::Available>) {
+    let state = app.state::<AppState>();
+    let changed = state.update.lock().as_ref().map(|a| a.version.clone()) != found.as_ref().map(|a| a.version.clone());
+    if !changed {
+        return;
+    }
+    if let Some(a) = &found {
+        log::info!("Seek {} is available", a.version);
+    }
+    *state.update.lock() = found.clone();
+    let _ = app.emit("seek://update", &found);
+    let h = app.clone();
+    let label = found.map(|a| a.version);
+    let _ = app.run_on_main_thread(move || {
+        if let (Some(tray), Ok(menu)) = (h.tray_by_id("seek"), tray_menu(&h, label.as_deref())) {
+            let _ = tray.set_menu(Some(menu));
+        }
+    });
+}
+
+/// The release found by the update check, if any (the launcher asks on start).
+#[tauri::command]
+async fn update_info(state: State<'_, AppState>) -> Result<Option<update::Available>, String> {
+    Ok(state.update.lock().clone())
+}
+
+/// Download the new version, swap it in, start it and quit. Where swapping is not
+/// possible (not Windows) the release page opens instead.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Result<(), String> {
+    run_update(app).await
+}
+
+async fn run_update(app: AppHandle) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    let state = app.state::<AppState>();
+    let Some(avail) = state.update.lock().clone() else { return Err("No update available".into()) };
+    if !avail.can_install {
+        let url = avail.url.clone();
+        return tauri::async_runtime::spawn_blocking(move || seek_core::actions::open(&url)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string());
+    }
+    if state.updating.swap(true, Ordering::SeqCst) {
+        return Ok(()); // already running
+    }
+    let h = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let mut last = u64::MAX;
+        let exe = update::install(&avail, |got, total| {
+            let pct = got * 100 / total.max(1);
+            if pct != last {
+                last = pct;
+                let _ = h.emit("seek://update-progress", pct);
+            }
+        })?;
+        update::relaunch(&exe)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r);
+    match result {
+        Ok(()) => {
+            log::info!("updated; handing over to the new version");
+            let h = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                h.state::<AppState>().engine.shutdown();
+                h.exit(0);
+            });
+            Ok(())
+        }
+        Err(e) => {
+            log::error!("update failed: {e}");
+            state.updating.store(false, Ordering::SeqCst);
+            Err(e)
+        }
+    }
 }
 
 const WORKER_FLAG: &str = "--content-worker";
@@ -616,11 +731,30 @@ fn content_worker(list: &std::path::Path, cache: &std::path::Path, out: &std::pa
 
 // ───────────────────────────── app ─────────────────────────────
 
+/// Tray menu; with `update`, an "Update to Seek x.y.z" entry at the top.
+fn tray_menu(app: &AppHandle, update: Option<&str>) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    let mut b = MenuBuilder::new(app);
+    if let Some(v) = update {
+        b = b.text("update", format!("Update to Seek {v}")).separator();
+    }
+    b.text("open", "Open Seek").text("settings", "Settings…").text("rescan", "Re-index now").separator().text("quit", "Quit Seek").build()
+}
+
 fn on_menu(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
         "open" => show_launcher(app),
         "settings" => open_settings_window(app),
         "rescan" => app.state::<AppState>().engine.request_rescan(false),
+        "update" => {
+            let h = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = run_update(h.clone()).await {
+                    // The launcher shows the reason on its update notice.
+                    let _ = h.emit("seek://update-error", e);
+                    show_launcher(&h);
+                }
+            });
+        }
         "quit" => {
             app.state::<AppState>().engine.shutdown();
             app.exit(0);
@@ -676,6 +810,12 @@ fn main() {
         }
     }));
     let start_hidden = std::env::args().any(|a| a == "--hidden");
+    // Started by an update: let the old version quit first, or the single-instance
+    // check below would hand this launch to it.
+    let after_update = args.iter().position(|a| a == update::AFTER_UPDATE).and_then(|i| args.get(i + 1)?.to_str()?.parse::<u32>().ok());
+    if let Some(pid) = after_update {
+        update::wait_for_exit(pid);
+    }
 
     tauri::Builder::default()
         // Must be first: a second launch just summons the running instance.
@@ -715,6 +855,9 @@ fn main() {
                 shortcut: Mutex::new(None),
                 #[cfg(windows)]
                 double_tap: Mutex::new(None),
+                update: Mutex::new(None),
+                updating: Default::default(),
+                just_updated: after_update.is_some(),
             });
             if let Err(e) = apply_hotkey(app.handle(), &combo) {
                 log::warn!("hotkey {combo:?}: {e}; falling back to Ctrl+Space");
@@ -725,8 +868,7 @@ fn main() {
                 }
             }
 
-            let menu =
-                MenuBuilder::new(app).text("open", "Open Seek").text("settings", "Settings…").text("rescan", "Re-index now").separator().text("quit", "Quit Seek").build()?;
+            let menu = tray_menu(app.handle(), None)?;
             let mut tray = TrayIconBuilder::with_id("seek").tooltip("Seek").menu(&menu).show_menu_on_left_click(false).on_menu_event(on_menu).on_tray_icon_event(|tray, event| {
                 if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
                     show_launcher(tray.app_handle());
@@ -743,6 +885,7 @@ fn main() {
             if !start_hidden {
                 show_launcher(app.handle());
             }
+            start_update_checks(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| match event {
@@ -772,7 +915,10 @@ fn main() {
             icon_data,
             open_index_folder,
             set_autostart,
-            rescan
+            rescan,
+            update_info,
+            install_update,
+            just_updated
         ])
         .build(tauri::generate_context!())
         .expect("failed to start Seek")

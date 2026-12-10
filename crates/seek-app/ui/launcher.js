@@ -1126,6 +1126,49 @@
     else if (!hits.length) render();
   });
 
+  // ── updates: notice in the header, click to install ───────────
+  const updBtn = $('update');
+  const updLabel = $('update-label');
+  let update = null; // { version, url, canInstall }
+  let updBusy = false;
+  function showUpdate(text, cls = '', title = '') {
+    updBtn.hidden = !text;
+    updBtn.className = 'update' + (cls ? ' ' + cls : '');
+    updBtn.disabled = cls === 'busy' || cls === 'done';
+    updLabel.textContent = text || '';
+    updBtn.title = title;
+  }
+  function offerUpdate() {
+    if (updBusy) return;
+    if (!update) return showUpdate('');
+    showUpdate('Update to Seek ' + update.version, '', update.canInstall ? 'Download and restart Seek with the new version' : 'Open the release page');
+  }
+  function updateFailed(e) {
+    updBusy = false;
+    showUpdate('Update failed – click to retry', 'failed', String(e));
+  }
+  updBtn.addEventListener('click', async () => {
+    if (!update || updBusy) return;
+    if (update.canInstall) {
+      updBusy = true;
+      showUpdate('Downloading…', 'busy');
+    }
+    try {
+      await invoke('install_update');
+    } catch (e) {
+      updateFailed(e);
+    }
+  });
+  listen('seek://update', (e) => {
+    update = e.payload;
+    offerUpdate();
+  });
+  listen('seek://update-progress', (e) => {
+    updBusy = true;
+    showUpdate(e.payload >= 100 ? 'Restarting…' : `Downloading ${e.payload}%`, 'busy');
+  });
+  listen('seek://update-error', (e) => updateFailed(e.payload));
+
   // ── start ─────────────────────────────────────────────────────
   renderScopes();
   invoke('get_state').then((s) => {
@@ -1139,5 +1182,14 @@
     if (mock && !input.value) input.value = 'inv'; // the design's example state
     run();
     input.focus();
+    invoke('just_updated').then((yes) => {
+      if (!yes || update) return;
+      showUpdate('Updated to Seek ' + s.version, 'done');
+      setTimeout(offerUpdate, 8000);
+    });
+  });
+  invoke('update_info').then((a) => {
+    update = a || null;
+    offerUpdate();
   });
 })();

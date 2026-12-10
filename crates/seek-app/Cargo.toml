@@ -24,6 +24,10 @@ arboard = { version = "3", default-features = false }
 base64 = "0.22"
 mimalloc = { version = "0.1", default-features = false }
 percent-encoding = "2"
+# Update check and download (update.rs). The OS TLS stack: Schannel on Windows.
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+semver = "1"
+sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
