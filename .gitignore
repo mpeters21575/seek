@@ -6,3 +6,9 @@ __pycache__/
 
 # Local editor/agent settings
 .claude/
+docs/promo/src/frames/
+docs/promo/src/kokoro/
+docs/promo/src/*.wav
+docs/promo/src/*.mov
+docs/promo/src/sfx.json
+docs/promo/src/voice.json

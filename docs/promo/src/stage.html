@@ -1,0 +1,223 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="ui/fonts.css">
+<style>
+  html,body{user-select:none;margin:0;width:1080px;height:1920px;overflow:hidden;background:#0c0b0a;font-family:Inter,sans-serif;color:#f5f1e8}
+  .abs{position:absolute}
+  #bg{position:absolute;inset:0;overflow:hidden}
+  .orb{position:absolute;width:1300px;height:1300px;border-radius:50%;filter:blur(40px);opacity:.55;will-change:transform}
+  #orbA{background:radial-gradient(closest-side,rgba(242,179,90,.55),rgba(242,179,90,0))}
+  #orbB{background:radial-gradient(closest-side,rgba(110,150,255,.40),rgba(110,150,255,0))}
+  #floorWrap{position:absolute;left:-600px;right:-600px;bottom:-200px;height:1100px;perspective:700px;perspective-origin:50% 0%}
+  #floor{position:absolute;inset:0;transform:rotateX(68deg);transform-origin:50% 0%;
+    background-image:linear-gradient(rgba(242,179,90,.22) 2px,transparent 2px),linear-gradient(90deg,rgba(242,179,90,.22) 2px,transparent 2px);
+    background-size:90px 90px;-webkit-mask-image:linear-gradient(to bottom,transparent,black 35%,black 70%,transparent)}
+  .pt{position:absolute;width:6px;height:6px;border-radius:50%;background:#f2c27a;box-shadow:0 0 12px #f2b35a}
+  #vignette{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 45%,transparent 45%,rgba(0,0,0,.65))}
+
+  #cap{position:absolute;top:150px;left:60px;right:60px;text-align:center;perspective:900px}
+  #cap .w{display:inline-block;margin:0 .14em;font-family:'Space Grotesk',Inter,sans-serif;font-weight:700;font-size:84px;letter-spacing:-2px;line-height:1.08;transform-origin:50% 100%}
+  #cap .a{color:var(--acc,#f2b35a)}
+  #cap .s{display:block;height:0}
+
+  #world{position:absolute;inset:0;perspective:1800px;perspective-origin:50% 48%}
+  .card{position:absolute;left:540px;top:1130px;width:900px;height:740px;margin:-370px 0 0 -450px;transform-style:preserve-3d;will-change:transform}
+  .card iframe{width:900px;height:740px;border:0;display:block;background:transparent}
+  .card .shine{position:absolute;inset:40px 19px 0;border-radius:16px;pointer-events:none;background:linear-gradient(105deg,transparent 30%,rgba(255,255,255,.10) 45%,transparent 60%);background-size:300% 100%}
+  #ring{position:absolute;border:4px solid var(--acc,#f2b35a);border-radius:14px;box-shadow:0 0 30px var(--acc,#f2b35a);opacity:0}
+
+  #probe{position:absolute;left:90px;right:90px;top:900px;height:250px;border-radius:26px;background:#202024;border:2px solid #34343a;box-shadow:0 40px 100px rgba(0,0,0,.6);transform-style:preserve-3d}
+  #probe .q{position:absolute;left:50px;top:52px;font-size:50px;color:#e6e6ea}
+  #probe .st{position:absolute;left:50px;top:140px;font-size:34px;color:#8d8d96}
+  #probe .bar{position:absolute;left:50px;right:50px;bottom:36px;height:8px;border-radius:4px;background:#2d2d33;overflow:hidden}
+  #probe .bar i{position:absolute;left:0;top:0;bottom:0;background:#6a6a75;border-radius:4px}
+  #probe .spin{position:absolute;right:56px;top:56px;width:52px;height:52px;border-radius:50%;border:6px solid #3a3a42;border-top-color:#9a9aa5}
+
+  .tile{width:220px;height:220px;border-radius:54px;display:flex;align-items:center;justify-content:center;font-family:'Space Grotesk';font-weight:700;font-size:124px;color:#f2b35a;
+    background:linear-gradient(145deg,#3a3122,#1f1b14);border:4px solid #6a5230;box-shadow:0 30px 80px rgba(242,179,90,.25),inset 0 2px 0 rgba(255,255,255,.12);position:relative;overflow:hidden}
+  .tile::after{content:"";position:absolute;inset:-50%;background:linear-gradient(115deg,transparent 40%,rgba(255,255,255,.35) 50%,transparent 60%);transform:translateX(var(--sweep,-120%))}
+  #logo{position:absolute;left:0;right:0;top:700px;display:flex;flex-direction:column;align-items:center;transform-style:preserve-3d}
+  #logo .title{font-family:'Space Grotesk';font-weight:700;font-size:200px;letter-spacing:-6px;margin-top:40px}
+  #logo .title span{display:inline-block}
+
+  #keys{position:absolute;left:0;right:0;top:1500px;display:flex;justify-content:center;align-items:center;gap:34px;font-family:'Space Grotesk';font-size:80px;font-weight:700;color:#8a8478}
+  .key{font-family:'JetBrains Mono',monospace;font-size:64px;font-weight:700;color:#f5f1e8;padding:18px 44px 22px;border-radius:22px;background:linear-gradient(#2e2b25,#22201b);border:3px solid #4a453b;
+    box-shadow:0 var(--d,14px) 0 #15130f,0 calc(var(--d,14px) + 20px) 40px rgba(0,0,0,.6);transform:translateY(calc(14px - var(--d,14px)))}
+
+  .chip{position:absolute;left:540px;padding:22px 38px;border-radius:999px;font-size:44px;font-weight:600;white-space:nowrap;color:#1b1710;background:var(--acc,#f2b35a);
+    box-shadow:0 20px 60px rgba(0,0,0,.5),0 0 40px color-mix(in srgb,var(--acc,#f2b35a) 50%,transparent);transform-origin:50% 50%}
+  .chip b{font-weight:800}
+
+  #end{position:absolute;left:0;right:0;top:560px;display:flex;flex-direction:column;align-items:center;text-align:center;transform-style:preserve-3d}
+  #end .title{font-family:'Space Grotesk';font-weight:700;font-size:190px;letter-spacing:-6px;margin-top:40px;line-height:1}
+  #end .sub{font-size:52px;color:#ddd6c8;margin-top:26px;font-weight:500;line-height:1.3}
+  #end .tags{margin-top:70px;display:flex;flex-wrap:wrap;gap:20px;justify-content:center;max-width:900px}
+  #end .tag{font-size:40px;padding:16px 34px;border-radius:999px;border:2px solid #4a453b;background:rgba(40,36,30,.7);color:#f0eadd}
+  #end .url{margin-top:80px;font-family:'JetBrains Mono',monospace;font-size:44px;color:#f2b35a}
+  .burst{position:absolute;width:10px;height:10px;border-radius:50%;left:540px;top:780px}
+</style></head><body>
+<div id="bg">
+  <div class="orb" id="orbA"></div><div class="orb" id="orbB"></div>
+  <div id="floorWrap"><div id="floor"></div></div>
+  <div id="pts"></div>
+  <div id="vignette"></div>
+</div>
+<div id="world">
+  <div id="probe"><div class="q">invoice</div><div class="st">Searching…</div><div class="spin"></div><div class="bar"><i></i></div></div>
+  <div id="logo"><div class="tile">S</div><div class="title"><span>S</span><span>e</span><span>e</span><span>k</span></div></div>
+  <div class="card" id="side1"><iframe src="ui/index.html"></iframe></div>
+  <div class="card" id="side2"><iframe src="ui/index.html"></iframe></div>
+  <div class="card" id="main"><iframe src="ui/index.html"></iframe><div class="shine"></div><div id="ring"></div></div>
+  <div id="keys"><span class="key" id="k1">Ctrl</span><span>+</span><span class="key" id="k2">Space</span></div>
+  <div class="chip" id="chip1">⚡ <b>~2 ms</b> per keystroke</div>
+  <div class="chip" id="chip2">3 copies → <b>1 row</b></div>
+  <div class="chip" id="chip3">No Office needed</div>
+  <div class="chip" id="chip4">Dark · Light · Follows Windows</div>
+  <div class="chip" id="chip5">Even <b>.doc · .xls · .ppt</b></div>
+  <div class="chip" id="chip6">One click · <b>no installer</b></div>
+  <div id="end">
+    <div class="tile">S</div>
+    <div class="title">Seek</div>
+    <div class="sub">The missing search engine<br>for Windows</div>
+    <div class="tags"><span class="tag">Free</span><span class="tag">Open source</span><span class="tag">Nothing leaves your PC</span></div>
+    <div class="url">github.com/mpeters21575/seek</div>
+  </div>
+  <div id="bursts"></div>
+</div>
+<div id="cap"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lin = (t, a, b) => clamp((t - a) / (b - a));
+const out3 = (x) => 1 - Math.pow(1 - x, 3);
+const inOut = (x) => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+const back = (x) => { const c = 1.7; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
+const mix = (a, b, p) => a + (b - a) * p;
+// deterministic pseudo-random
+let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+// particles
+const PTS = []; for (let i = 0; i < 60; i++) { const d = document.createElement('div'); d.className = 'pt'; $('pts').appendChild(d); PTS.push({ d, x: rnd() * 1080, y: rnd() * 1920, z: .3 + rnd() * .9, ph: rnd() * 6.28 }); }
+const BUR = []; for (let i = 0; i < 46; i++) { const d = document.createElement('div'); d.className = 'burst'; d.style.background = ['#f2b35a', '#8fc3ff', '#7fd6a8', '#f29bb3', '#fff'][i % 5]; $('bursts').appendChild(d); BUR.push({ d, a: rnd() * 6.283, v: 380 + rnd() * 520, s: .6 + rnd() * 1.2 }); }
+
+window.TL = { caps: [] };
+// caption: [t0, t1, "words with *accent* and | for line break"]
+function renderCaps(t) {
+  const c = TL.caps.find(([a, b]) => t >= a - .01 && t < b + .4);
+  const el = $('cap');
+  if (!c) { el.innerHTML = ''; el.dataset.k = ''; return; }
+  if (el.dataset.k !== c[2]) {
+    el.dataset.k = c[2];
+    el.innerHTML = c[2].split(' ').map((w) => w === '|' ? '<span class="s"></span><br>' : `<span class="w${w.startsWith('*') ? ' a' : ''}">${w.replace(/\*/g, '')}</span>`).join(' ');
+  }
+  const words = [...el.querySelectorAll('.w')];
+  const outP = lin(t, c[1], c[1] + .35);
+  words.forEach((w, i) => {
+    const p = back(lin(t, c[0] + i * .07, c[0] + i * .07 + .45));
+    const q = out3(lin(t, c[0] + i * .07, c[0] + i * .07 + .3));
+    w.style.opacity = q * (1 - outP);
+    w.style.transform = `translateY(${(1 - p) * 60 - outP * 30}px) rotateX(${(1 - p) * 70}deg) scale(${mix(.9, 1, p)})`;
+    w.style.filter = `blur(${(1 - q) * 8 + outP * 6}px)`;
+  });
+}
+
+function card(el, o) {
+  el.style.opacity = o.op;
+  el.style.transform = `translate3d(${o.x || 0}px,${o.y || 0}px,${o.z || 0}px) rotateX(${o.rx || 0}deg) rotateY(${o.ry || 0}deg) rotateZ(${o.rz || 0}deg) scale(${o.s || 1.13})`;
+}
+
+window.HZX = 600; window.HZY = 520; window.HZS = 1.2;
+window.render = (t) => {
+  // background
+  $('orbA').style.transform = `translate(${-300 + Math.sin(t * .35) * 220}px,${-200 + Math.cos(t * .27) * 260}px)`;
+  $('orbB').style.transform = `translate(${200 + Math.cos(t * .3) * 240}px,${900 + Math.sin(t * .22) * 280}px)`;
+  $('floor').style.backgroundPosition = `0 ${(t * 70) % 90}px`;
+  const endP = lin(t, 33.0, 33.8);
+  PTS.forEach((p) => {
+    const y = ((p.y - t * 40 * p.z) % 1920 + 1920) % 1920;
+    p.d.style.transform = `translate(${p.x + Math.sin(t * .8 + p.ph) * 20}px,${y}px) scale(${p.z})`;
+    p.d.style.opacity = .25 + .5 * p.z;
+  });
+  renderCaps(t);
+
+  // A: the slow search box
+  { const a = out3(lin(t, .1, .7)), f = inOut(lin(t, 2.8, 3.5)); const el = $('probe');
+    el.style.opacity = a * (1 - f); el.style.display = t > 3.6 ? 'none' : '';
+    el.style.transform = `translateY(${(1 - a) * 80 + f * 300}px) rotateX(${f * 75}deg) translateZ(${-f * 500}px)`;
+    el.querySelector('.spin').style.transform = `rotate(${t * 300}deg)`;
+    el.querySelector('.bar i').style.width = `${8 + 22 * (1 - Math.exp(-t / 1.2))}%`;
+    el.querySelector('.st').textContent = 'Searching' + '.'.repeat(1 + Math.floor(t * 2.5) % 3); }
+
+  // B: logo reveal, C: it moves up and away
+  { const el = $('logo'); const p = lin(t, 3.4, 4.3), q = inOut(lin(t, 5.0, 5.8)), gone = lin(t, 6.6, 7.1);
+    el.style.display = t < 3.35 || t > 7.2 ? 'none' : '';
+    el.style.opacity = 1 - gone;
+    el.style.transform = `translateY(${-q * 430}px) scale(${1 - q * .45}) translateZ(${-gone * 400}px)`;
+    const tile = el.querySelector('.tile');
+    tile.style.transform = `rotateY(${(1 - back(p)) * 110}deg) scale(${mix(.4, 1, out3(p))})`;
+    tile.style.setProperty('--sweep', `${mix(-120, 120, lin(t, 4.0, 4.8))}%`);
+    tile.style.opacity = out3(p);
+    [...el.querySelectorAll('.title span')].forEach((s, i) => { const r = back(lin(t, 3.8 + i * .08, 4.35 + i * .08));
+      s.style.transform = `translateY(${(1 - r) * 120}px) rotateX(${(1 - r) * 80}deg)`; s.style.opacity = out3(lin(t, 3.8 + i * .08, 4.2 + i * .08)); }); }
+
+  // C: hotkey
+  { const el = $('keys'); const p = back(lin(t, 5.3, 5.8)), g = lin(t, 6.9, 7.3);
+    el.style.display = t < 5.25 || t > 7.35 ? 'none' : '';
+    el.style.opacity = out3(lin(t, 5.3, 5.6)) * (1 - g);
+    el.style.transform = `translateY(${(1 - p) * 100 + g * 120}px) scale(${mix(.7, 1, p) - g * .2})`;
+    const press = (t0) => (t >= t0 && t < 6.55) ? 3 : 14;
+    $('k1').style.setProperty('--d', press(6.0) + 'px'); $('k2').style.setProperty('--d', press(6.15) + 'px'); }
+
+  // main launcher
+  { const fly = out3(lin(t, 6.9, 7.9)), zoom = inOut(lin(t, 12.6, 13.4)) * (1 - inOut(lin(t, 16.2, 16.9))),
+        pop = back(lin(t, 18.0, 18.5)) * (1 - inOut(lin(t, 24.6, 25.0))), exit = inOut(lin(t, 32.8, 33.5)),
+        hz = inOut(lin(t, 24.9, 25.6)) * (1 - inOut(lin(t, 28.5, 29.2)));
+    const sway = Math.sin(t * .55) * 7; const fanS = inOut(lin(t, 29.2, 30.0)) * (1 - exit);
+    card($('main'), {
+      op: fly * (1 - exit), x: -zoom * 70 - hz * HZX, y: Math.sin(t * 1.1) * 8 + zoom * 170 + hz * HZY - exit * 300 + (1 - fly) * 200,
+      z: -1500 * (1 - fly) + pop * 90 - exit * 1400,
+      rx: 48 * (1 - fly) + 7 * (1 - zoom) * (1 - hz) - exit * 30, ry: (sway - 6) * (1 - zoom) * (1 - hz) * (1 - lin(t, 29.2, 29.8)) + (1 - fly) * -25,
+      s: 1.18 + zoom * .2 + hz * HZS + pop * .04 - fanS * .3,
+    });
+    $('main').querySelector('.shine').style.backgroundPosition = `${mix(120, -120, lin(t, 7.6, 8.6))}% 0`;
+    const fan = out3(lin(t, 29.3, 30.2)) * (1 - exit);
+    card($('side1'), { op: fan, x: -250 * fan, y: -400 * fan + Math.sin(t * 1.1 + 1) * 8, z: -260 * fan - exit * 1200, ry: 24 * fan, rx: 6, s: .82 });
+    card($('side2'), { op: fan, x: 250 * fan, y: 400 * fan + Math.sin(t * 1.1 + 2) * 8, z: -260 * fan - exit * 1200, ry: -24 * fan, rx: 6, s: .82 });
+    $('side1').style.display = $('side2').style.display = (t < 29.2 || t > 33.6) ? 'none' : '';
+    const rp = lin(t, 13.3, 13.7) * (1 - lin(t, 15.9, 16.2));
+    $('ring').style.opacity = rp * (.75 + .25 * Math.sin(t * 9));
+    $('ring').style.transform = `scale(${1.04 + .04 * Math.sin(t * 9)})`;
+  }
+
+  // chips
+  const chip = (id, t0, t1, y) => { const el = $(id), p = back(lin(t, t0, t0 + .5)), g = inOut(lin(t, t1, t1 + .35));
+    el.style.display = t < t0 || t > t1 + .4 ? 'none' : '';
+    el.style.opacity = out3(lin(t, t0, t0 + .25)) * (1 - g);
+    el.style.top = y + 'px';
+    el.style.transform = `translateX(-50%) translateY(${Math.sin(t * 2) * 6 + g * -40}px) translateZ(${120 * (1 - g)}px) rotateX(${(1 - p) * 90}deg) scale(${mix(.5, 1, p)})`; };
+  chip('chip1', 9.6, 12.3, 1580);
+  chip('chip2', 13.6, 16.1, 1640);
+  chip('chip3', 18.7, 20.5, 1600);
+  chip('chip4', 30.2, 32.7, 1760);
+  chip('chip5', 22.2, 24.5, 1600);
+  chip('chip6', 26.9, 28.6, 1640);
+
+  // end card
+  { const el = $('end'), p = lin(t, 33.1, 33.9);
+    el.style.display = t < 33.0 ? 'none' : '';
+    const tile = el.querySelector('.tile');
+    tile.style.transform = `rotateY(${(1 - back(p)) * -140}deg) scale(${mix(.3, 1, out3(p))})`; tile.style.opacity = out3(p);
+    tile.style.setProperty('--sweep', `${mix(-120, 120, lin(t, 33.8, 34.6))}%`);
+    const items = [el.querySelector('.title'), el.querySelector('.sub'), ...el.querySelectorAll('.tag'), el.querySelector('.url')];
+    items.forEach((it, i) => { const s = 33.5 + i * .16, r = back(lin(t, s, s + .5));
+      it.style.opacity = out3(lin(t, s, s + .3)); it.style.transform = `translateY(${(1 - r) * 70}px) rotateX(${(1 - r) * 60}deg)`; });
+    const b = lin(t, 33.3, 34.8);
+    BUR.forEach((q) => { const r = out3(b) * q.v; q.d.style.opacity = b > 0 && b < 1 ? (1 - b) : 0;
+      q.d.style.transform = `translate(${Math.cos(q.a) * r}px,${Math.sin(q.a) * r + b * b * 200}px) scale(${q.s})`; });
+  }
+  // accent colour follows the theme scene
+  const acc = t < 30.0 ? '#f2b35a' : t < 31.4 ? '#8fc3ff' : t < 33.0 ? '#7fd6a8' : '#f2b35a';
+  document.documentElement.style.setProperty('--acc', acc);
+};
+</script>
+</body></html>
