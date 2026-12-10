@@ -23,6 +23,10 @@
     { name: 'speaker-crossover.frd', dir: '~/Audio/measurements', kind: 'file', ext: 'FRD', size: '40 KB', mod: '30 Nov 2026' },
     { name: 'Visual Studio Code', dir: '/Applications', kind: 'app', ext: 'APP', size: '—', mod: '—' },
     { name: 'Invisible files guide.pdf', dir: '~/Documents/Manuals', kind: 'file', ext: 'PDF', size: '640 KB', mod: '4 Sep 2026' },
+    // Copies: same name and size somewhere else.
+    { name: 'Invoice-2026-11.pdf', dir: '~/Downloads', kind: 'file', ext: 'PDF', size: '214 KB', mod: 'Today, 09:10' },
+    { name: 'Invoice-2026-11.pdf', dir: '~/Desktop/to sort', kind: 'file', ext: 'PDF', size: '214 KB', mod: 'Yesterday' },
+    { name: 'Inventory.xlsx', dir: '~/Downloads', kind: 'file', ext: 'XLSX', size: '1.2 MB', mod: '1 Dec 2026' },
   ].map((it) => ({ ...it, path: it.dir + '/' + it.name, bytes: toBytes(it.size) }));
   function toBytes(s) {
     const m = /^([\d.]+) (bytes|KB|MB|GB)$/.exec(s);
@@ -61,11 +65,19 @@
           if (args.scope !== 'all' && args.scope !== 'recent' && it.kind !== args.scope) return false;
           return !q || it.name.toLowerCase().includes(q) || it.dir.toLowerCase().includes(q);
         });
-        const hits = list.map((it) => {
+        // Same name and size: one result that lists every copy (as the engine does).
+        const groups = new Map();
+        for (const it of list) {
+          const key = it.kind === 'file' ? it.name.toLowerCase() + '|' + it.bytes : it.path;
+          if (groups.has(key)) groups.get(key).push(it);
+          else groups.set(key, [it]);
+        }
+        const copiesOf = new Map([...groups.values()].filter((g) => g.length > 1).map((g) => [g[0], g.map((c) => ({ path: c.path, dir: c.dir, modified: c.mod }))]));
+        const hits = [...groups.values()].map((g) => g[0]).map((it) => {
           const at = q ? it.name.toLowerCase().indexOf(q) : -1;
-          return { path: it.path, name: it.name, dir: it.dir, kind: it.kind, ext: it.ext, hl: at >= 0 ? [[at, at + q.length]] : [], content: false, size: it.kind === 'file' ? it.bytes : 0 };
+          return { path: it.path, name: it.name, dir: it.dir, kind: it.kind, ext: it.ext, hl: at >= 0 ? [[at, at + q.length]] : [], content: false, size: it.kind === 'file' ? it.bytes : 0, ...(copiesOf.has(it) ? { copies: copiesOf.get(it) } : {}) };
         });
-        return { total: hits.length, hits, micros: 900 };
+        return { total: hits.length, hits, dup_sets: copiesOf.size, micros: 900 };
       }
       case 'details': {
         const it = items.find((i) => i.path === args.path);

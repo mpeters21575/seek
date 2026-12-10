@@ -70,7 +70,7 @@ Grouping by size puts the largest files first; folder and type groups are ordere
 
 ### Installer (recommended)
 
-Download `Seek_0.4.0_x64-setup.exe` (from the GitHub release, or `dist/` after a build) and run it.
+Download `Seek_0.5.0_x64-setup.exe` (from the GitHub release, or `dist/` after a build) and run it.
 
 - It installs for your user only, with no admin rights, to `%LOCALAPPDATA%\Seek`.
 - **Upgrading:** run the new installer over an existing Seek. It closes Seek, replaces the
@@ -100,7 +100,7 @@ and run `Seek.exe`. For auto-start, put a shortcut with the argument `--hidden` 
 brew install rustup mingw-w64 nsis
 rustup target add x86_64-pc-windows-gnu
 cargo install tauri-cli --version "^2"
-./scripts/build-windows.sh      # → dist/Seek_0.4.0_x64-setup.exe + dist/Seek-windows-x64.zip
+./scripts/build-windows.sh      # → dist/Seek_0.5.0_x64-setup.exe + dist/Seek-windows-x64.zip
 ```
 
 The script sets a UTF-8 locale: Homebrew's `makensis` crashes (`std::bad_alloc`) without one.
@@ -112,7 +112,7 @@ winget install Rustlang.Rustup
 winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
 cargo install tauri-cli --version "^2"
 cd crates\seek-app
-cargo tauri build          # → target\release\bundle\nsis\Seek_0.4.0_x64-setup.exe
+cargo tauri build          # → target\release\bundle\nsis\Seek_0.5.0_x64-setup.exe
 ```
 
 The MSVC build links the WebView2 loader statically, so it needs no DLL.
@@ -175,6 +175,12 @@ entries (`examples/bench.rs`):
 - **Extension filter.** A word starting with a dot filters on the extension: `invoice .pdf`
   shows only PDFs, `.doc` also finds `.docx`, `report .pdf .xlsx` finds either, and `.pdf`
   alone lists every PDF. On its own a dot-word still finds dotfiles (`.git`, `.gitignore`).
+- **Duplicates.** Files with the same name (ignoring case) and the same size show as one
+  result with a "3 copies" badge; the count line says how many duplicate sets there are.
+  The selected result lists every location under it and in the preview pane;
+  double-click a location to open that copy (Ctrl+double-click shows it in its folder).
+  Copies are found among the best ~300 name matches, not across the whole disk, and
+  size + name is a heuristic: files are not hashed.
 - **Path queries.** `docs/rep` finds names matching `rep` inside folders whose path
   contains `docs`.
 - **Ranking.**

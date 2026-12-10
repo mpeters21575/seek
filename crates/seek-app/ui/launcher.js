@@ -24,6 +24,7 @@
   let qlSeq = 0;
   let qlPath = null; // file currently shown in Quick Look
   let total = 0;
+  let dupSets = 0; // results that stand for several copies of one file
   let platform = 'windows';
   let keepAfterRun = null; // path to keep selected after the next search (rename)
   let sel = 0;
@@ -158,6 +159,7 @@
       closeQuickLook();
       rawHits = hits = heads = [];
       total = 0;
+      dupSets = 0;
       sel = 0;
       render();
       return;
@@ -172,6 +174,7 @@
     if (!r || my !== seq) return; // superseded by a newer keystroke
     rawHits = r.hits;
     total = r.total;
+    dupSets = r.dup_sets || 0;
     arrange(keepAfterRun ?? (qlOpen && hits[sel] ? hits[sel].path : null));
     keepAfterRun = null;
     render();
@@ -182,7 +185,7 @@
   }
 
   function setCount() {
-    countEl.textContent = fmt(total) + (total === 1 ? ' match' : ' matches');
+    countEl.textContent = fmt(total) + (total === 1 ? ' match' : ' matches') + (dupSets ? ` · ${fmt(dupSets)} duplicate ${dupSets === 1 ? 'set' : 'sets'}` : '');
   }
 
   function render(resetScroll = true) {
@@ -202,8 +205,9 @@
         next++;
       }
       frag.appendChild(rowEl(h, i));
+      if (h.copies) frag.appendChild(copiesEl(h, i));
     });
-    for (const r of results.querySelectorAll('.row, .group-head')) r.remove();
+    for (const r of results.querySelectorAll('.row, .group-head, .copies')) r.remove();
     results.appendChild(frag);
     if (resetScroll) results.scrollTop = 0;
     if (hits.length) scrollToSel();
@@ -261,8 +265,49 @@
     const dir = span('dir', h.dir);
     if (h.content) dir.appendChild(span('in-text', ' · text match'));
     txt.append(nm, dir);
-    b.append(ic, txt, span('ext', h.ext));
+    b.append(ic, txt);
+    if (h.copies) {
+      const dup = span('dup');
+      dup.append(copyIcon(), `${h.copies.length} copies`);
+      dup.title = `${h.copies.length} files with this name and size`;
+      b.appendChild(dup);
+    }
+    b.append(span('ext', h.ext));
     return b;
+  }
+
+  function copyIcon() {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const r = document.createElementNS(NS, 'rect');
+    for (const [k, v] of Object.entries({ x: 8, y: 8, width: 12, height: 13, rx: 2 })) r.setAttribute(k, v);
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', 'M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h2');
+    svg.append(r, path);
+    return svg;
+  }
+
+  // Where the other copies are: shown under the selected row. Double-click opens one.
+  function copiesEl(h, i) {
+    const box = document.createElement('div');
+    box.className = 'copies';
+    box.dataset.i = i;
+    box.hidden = i !== sel;
+    for (const c of h.copies) {
+      const line = document.createElement('div');
+      line.className = 'copy';
+      line.dataset.path = c.path;
+      line.title = c.path + '\nDouble-click to open, Ctrl+double-click to show in folder';
+      line.append(span('d', c.dir), span('m', c.modified));
+      box.appendChild(line);
+    }
+    return box;
+  }
+
+  function showCopies() {
+    for (const c of results.querySelectorAll('.copies')) c.hidden = Number(c.dataset.i) !== sel;
   }
 
   // ── selection & preview pane ──────────────────────────────────
@@ -276,6 +321,7 @@
     sel = i;
     rows[sel]?.classList.add('on');
     rows[sel]?.setAttribute('aria-selected', 'true');
+    showCopies();
     scrollToSel();
     showSelection();
     if (qlOpen) loadQuickLook();
@@ -287,6 +333,8 @@
     // Keep the group header in view when selecting the first item of a group.
     const prev = row.previousElementSibling;
     (prev && prev.classList.contains('group-head') ? prev : row).scrollIntoView({ block: 'nearest' });
+    const next = row.nextElementSibling;
+    if (next && next.classList.contains('copies') && !next.hidden) next.scrollIntoView({ block: 'nearest' });
     row.scrollIntoView({ block: 'nearest' });
   }
 
@@ -336,6 +384,16 @@
     $('sel-kind').textContent = KIND[h.kind];
     $('sel-path').textContent = h.path;
     $('sel-path').title = h.path;
+    const dups = $('sel-copies');
+    dups.hidden = !h.copies;
+    if (h.copies) {
+      $('sel-copies-n').textContent = `${h.copies.length} copies found`;
+      $('sel-copies-list').replaceChildren(...h.copies.map((c) => {
+        const d = span('', c.dir);
+        d.title = c.path;
+        return d;
+      }));
+    }
     const cached = detailCache.get(h.path);
     if (cached) {
       applyDetails(h, cached);
@@ -939,7 +997,17 @@
       select(Number(row.dataset.i));
     }
   });
-  results.addEventListener('dblclick', (e) => {
+  results.addEventListener('dblclick', async (e) => {
+    const copy = e.target.closest('.copy');
+    if (copy) {
+      const h = hits[sel];
+      try {
+        await invoke('open_item', { path: copy.dataset.path, name: h.name, kind: h.kind, reveal: e.ctrlKey || e.metaKey });
+      } catch (err) {
+        flash(String(err).slice(0, 40));
+      }
+      return;
+    }
     const row = e.target.closest('.row');
     if (row) {
       select(Number(row.dataset.i));

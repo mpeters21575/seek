@@ -39,12 +39,26 @@ pub struct Hit {
     pub content: bool,
     /// Bytes (files only; 0 for folders and apps). Used to group results by size.
     pub size: u64,
+    /// Every matching file with the same name and size, this one first. Empty when
+    /// there is only one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<Location>,
+}
+
+/// One location of a file that exists more than once.
+#[derive(Clone, Debug, Serialize)]
+pub struct Location {
+    pub path: String,
+    pub dir: String,
+    pub modified: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SearchResponse {
     pub total: usize,
     pub hits: Vec<Hit>,
+    /// Results that stand for more than one copy of a file.
+    pub dup_sets: usize,
     pub micros: u64,
 }
 
@@ -164,6 +178,46 @@ pub struct Engine {
     /// and the index settings it used. A quick re-index needs both.
     scan_started: AtomicI64,
     scan_fingerprint: AtomicU64,
+}
+
+/// Fold files with the same name (ignoring case) and the same size into one result:
+/// the best-ranked copy stands for the group, the others follow it in rank order.
+/// Returns the groups and how many candidates were folded away.
+fn group_copies(cands: Vec<Cand>, idx: &Index) -> (Vec<Vec<Cand>>, usize) {
+    let mut groups: Vec<Vec<Cand>> = Vec::with_capacity(cands.len());
+    let mut by_key: rustc_hash::FxHashMap<(String, u64), usize> = rustc_hash::FxHashMap::default();
+    let mut merged = 0;
+    for c in cands {
+        let file = match &c.src {
+            Src::Entry(id) => {
+                let meta = idx.meta(*id);
+                (meta.kind() == Kind::File).then_some(meta.size)
+            }
+            Src::Doc(_) | Src::Hist(_, Kind::File) => idx.find_path(&c.path).map(|id| idx.meta(id).size),
+            _ => None,
+        };
+        let Some(size) = file else {
+            groups.push(vec![c]);
+            continue;
+        };
+        let key = (file_name(&c.path).to_lowercase(), size);
+        match by_key.get(&key) {
+            Some(&g) => {
+                groups[g].push(c);
+                merged += 1;
+            }
+            None => {
+                by_key.insert(key, groups.len());
+                groups.push(vec![c]);
+            }
+        }
+    }
+    (groups, merged)
+}
+
+fn copy_of(path: &str, idx: &Index) -> Location {
+    let mtime = idx.find_path(path).map_or(0, |id| idx.meta(id).mtime);
+    Location { path: path.to_string(), dir: display_path(parent_of(path)), modified: format::modified(mtime) }
 }
 
 fn lower_key(p: &str) -> String {
@@ -457,12 +511,23 @@ impl Engine {
         }
 
         cands.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| file_name(&a.path).len().cmp(&file_name(&b.path).len())));
-        cands.truncate(limit);
-        let hits = cands.into_iter().map(|c| self.make_hit(c, &idx, &apps, content_index.as_deref(), &q, &mut m)).collect();
+        let (mut groups, merged) = group_copies(cands, &idx);
+        total = total.saturating_sub(merged);
+        let dup_sets = groups.iter().filter(|g| g.len() > 1).count();
+        groups.truncate(limit);
+        let hits = groups
+            .into_iter()
+            .map(|mut g| {
+                let copies = if g.len() > 1 { g.iter().map(|c| copy_of(&c.path, &idx)).collect() } else { Vec::new() };
+                let mut hit = self.make_hit(g.swap_remove(0), &idx, &apps, content_index.as_deref(), &q, &mut m);
+                hit.copies = copies;
+                hit
+            })
+            .collect();
         if self.gen.load(Ordering::SeqCst) != gen {
             return None;
         }
-        Some(SearchResponse { total, hits, micros: t0.elapsed().as_micros() as u64 })
+        Some(SearchResponse { total, hits, dup_sets, micros: t0.elapsed().as_micros() as u64 })
     }
 
     fn make_hit(&self, c: Cand, idx: &Index, apps: &[App], ci: Option<&ContentIndex>, q: &ParsedQuery, m: &mut nucleo_matcher::Matcher) -> Hit {
@@ -489,7 +554,7 @@ impl Engine {
             Kind::File => preview::ext_upper(&name),
         };
         let hl = search::to_ranges(&search::highlight_name(&name, q, m));
-        Hit { path: c.path, name, dir, kind, ext, hl, content, size }
+        Hit { path: c.path, name, dir, kind, ext, hl, content, size, copies: Vec::new() }
     }
 
     /// Empty query: things you opened recently, then recently modified files.
@@ -503,8 +568,8 @@ impl Engine {
             let mut list: Vec<(i32, &App)> = apps.iter().map(|a| (if recency { h.bonus(&a.target, now) } else { 0 }, a)).collect();
             list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
             total = list.len();
-            hits.extend(list.into_iter().take(limit).map(|(_, a)| Hit { path: a.target.clone(), name: a.name.clone(), dir: display_path(&a.dir), kind: Kind::App, ext: "APP".into(), hl: Vec::new(), content: false, size: 0 }));
-            return SearchResponse { total, hits, micros: t0.elapsed().as_micros() as u64 };
+            hits.extend(list.into_iter().take(limit).map(|(_, a)| Hit { path: a.target.clone(), name: a.name.clone(), dir: display_path(&a.dir), kind: Kind::App, ext: "APP".into(), hl: Vec::new(), content: false, size: 0, copies: Vec::new() }));
+            return SearchResponse { total, hits, dup_sets: 0, micros: t0.elapsed().as_micros() as u64 };
         }
         let idx = self.index.read();
         if recency {
@@ -527,7 +592,7 @@ impl Engine {
                         Kind::File => preview::ext_upper(&item.name),
                     };
                     let size = if item.kind == Kind::File { idx.find_path(&item.path).map_or(0, |id| idx.meta(id).size) } else { 0 };
-                    hits.push(Hit { path: item.path, name: item.name, dir, kind: item.kind, ext, hl: Vec::new(), content: false, size });
+                    hits.push(Hit { path: item.path, name: item.name, dir, kind: item.kind, ext, hl: Vec::new(), content: false, size, copies: Vec::new() });
                     total += 1;
                 }
             }
@@ -547,9 +612,9 @@ impl Engine {
             let kind = idx.meta(id).kind();
             let ext = if kind == Kind::Folder { String::new() } else { preview::ext_upper(&name) };
             let size = idx.meta(id).size;
-            hits.push(Hit { dir: display_path(parent_of(&path)), path, name, kind, ext, hl: Vec::new(), content: false, size });
+            hits.push(Hit { dir: display_path(parent_of(&path)), path, name, kind, ext, hl: Vec::new(), content: false, size, copies: Vec::new() });
         }
-        SearchResponse { total, hits, micros: t0.elapsed().as_micros() as u64 }
+        SearchResponse { total, hits, dup_sets: 0, micros: t0.elapsed().as_micros() as u64 }
     }
 
     /// Right-hand pane: kind, size, modified and a preview.
@@ -1003,6 +1068,13 @@ mod tests {
         std::fs::write(root.join("Finance/2026/Invoice-2026-11.pdf"), b"%PDF").unwrap();
         std::fs::write(root.join("Inventory.xlsx"), b"x").unwrap();
         std::fs::write(root.join("notes.md"), "the quarterly budget for acme").unwrap();
+        // Copies: same name (any case) and size fold into one result; another size does not.
+        for d in ["Copies/a", "Copies/b", "Copies/c"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("Copies/a/Twinfile.txt"), b"same").unwrap();
+        std::fs::write(root.join("Copies/b/twinfile.TXT"), b"same").unwrap();
+        std::fs::write(root.join("Copies/c/Twinfile.txt"), b"different").unwrap();
         let paths = Paths::in_dirs(&tmp.path().join("cfg"), &tmp.path().join("cache"));
         let mut s = Settings::default();
         s.index.roots = vec![root.to_string_lossy().into()];
@@ -1011,7 +1083,7 @@ mod tests {
 
         let e = Engine::new(paths.clone());
         e.start();
-        wait_for(&e, |s| !s.scanning && s.indexed >= 5 && s.content_docs >= 1);
+        wait_for(&e, |s| !s.scanning && s.indexed >= 12 && s.content_docs >= 1);
 
         let r = e.search("inv", Scope::All, 50).unwrap();
         let names: Vec<&str> = r.hits.iter().map(|h| h.name.as_str()).collect();
@@ -1022,6 +1094,16 @@ mod tests {
         assert_eq!(inv.hl, vec![[0, 3]]);
         assert!(inv.dir.ends_with("2026"));
         assert_eq!(inv.size, 4);
+
+        let r = e.search("twinfile", Scope::All, 50).unwrap();
+        let twins: Vec<&Hit> = r.hits.iter().filter(|h| h.name.eq_ignore_ascii_case("twinfile.txt")).collect();
+        assert_eq!(twins.len(), 2, "{:?}", r.hits);
+        assert_eq!(r.dup_sets, 1);
+        assert_eq!(r.total, 2);
+        let pair = twins.iter().find(|h| h.size == 4).unwrap();
+        assert_eq!(pair.copies.len(), 2);
+        assert_eq!(pair.copies[0].path, pair.path);
+        assert!(twins.iter().find(|h| h.size == 9).unwrap().copies.is_empty());
 
         // Typing more letters refines the previous result set.
         let r = e.search("invoi", Scope::All, 50).unwrap();
