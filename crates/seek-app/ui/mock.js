@@ -52,7 +52,7 @@
     status: { indexed: 412803, scanning: false, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~', 'D:\\', 'L:\\', 'Z:\\'], drives: ['L:\\', 'Z:\\'] },
     platform: 'windows',
     autostart: true,
-    version: '0.6.0',
+    version: '0.6.1',
   };
   // Preview-only: ?indexing=1 shows the launcher while the indexer is running.
   if (new URLSearchParams(location.search).get('indexing')) Object.assign(state.status, { scanning: true, indexed: 128442 });
