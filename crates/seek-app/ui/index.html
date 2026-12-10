@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark" data-density="comfortable">
+<head>
+<meta charset="utf-8">
+<title>Seek</title>
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="launcher.css">
+</head>
+<body>
+<div id="backdrop"></div>
+
+<main class="panel" id="panel">
+  <div class="search">
+    <svg class="search-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+    <label for="q" class="sr-only">Search files and folders</label>
+    <input id="q" class="seek-input" type="text" placeholder="Search files, folders, apps…" autocomplete="off" spellcheck="false" autofocus>
+    <span class="count" id="count"></span>
+  </div>
+
+  <div class="scopes" id="scopes" role="tablist" aria-label="Scope"></div>
+
+  <div class="body">
+    <div class="results" id="results" role="listbox" aria-label="Results">
+      <div class="empty" id="empty" hidden>No matches. Try fewer letters, or widen the scope.</div>
+    </div>
+
+    <aside class="aside" id="aside" aria-live="polite">
+      <div class="sel" id="sel" hidden>
+        <div class="badge" id="badge"></div>
+        <div class="sel-text">
+          <div class="sel-name" id="sel-name"></div>
+          <div class="sel-dir" id="sel-dir"></div>
+        </div>
+        <dl class="meta">
+          <dt>Kind</dt><dd id="sel-kind"></dd>
+          <dt>Size</dt><dd id="sel-size"></dd>
+          <dt>Modified</dt><dd id="sel-mod"></dd>
+        </dl>
+      </div>
+    </aside>
+  </div>
+
+  <footer class="footer">
+    <div class="hints">
+      <span><kbd>↵</kbd>Open</span>
+      <span><kbd>Ctrl ↵</kbd>Reveal in folder</span>
+      <span><kbd>Alt C</kbd>Copy path</span>
+      <span><kbd>Tab</kbd>Next scope</span>
+    </div>
+    <a href="#" class="settings-link" id="settings-link">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>
+      Settings
+    </a>
+  </footer>
+</main>
+
+<template id="icon-folder"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"></path></svg></template>
+<template id="icon-file"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"></path><path d="M14 3v5h5"></path></svg></template>
+<template id="icon-app"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"></rect><path d="M9 12h6M12 9v6"></path></svg></template>
+
+<script src="theme.js"></script>
+<script src="mock.js"></script>
+<script src="launcher.js"></script>
+</body>
+</html>

@@ -1,0 +1,862 @@
+//! The engine: owns the index and keeps it fresh; answers searches.
+//!
+//! Startup: load the on-disk cache (searchable within ~100 ms), then rescan in the
+//! background and swap atomically. A filesystem watcher (ReadDirectoryChangesW on
+//! Windows) applies changes within ~250 ms. Searches run on a dedicated thread
+//! pool; every new keystroke cancels the previous search mid-flight.
+
+use crate::apps::{self, App};
+use crate::content::{self, ContentIndex, Doc};
+use crate::history::History;
+use crate::index::{Index, F_DELETED, F_ROOT, NO_PARENT};
+use crate::preview::{self, Details};
+use crate::rules::Rules;
+use crate::search::{self, ParsedQuery, SearchOpts};
+use crate::settings::{self, display_path, Paths, Settings};
+use crate::types::{system_time_to_unix, unix_now, Kind, Scope};
+use crate::{actions, drives, format, persist, walk};
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use notify::{RecursiveMode, Watcher};
+use parking_lot::{Mutex, RwLock};
+use rayon::prelude::*;
+use rustc_hash::FxHashSet;
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Hit {
+    pub path: String,
+    pub name: String,
+    pub dir: String,
+    pub kind: Kind,
+    pub ext: String,
+    /// Highlighted character ranges in `name`, `[start, end)` in Unicode scalar values.
+    pub hl: Vec<[u32; 2]>,
+    /// Found by text inside the document rather than by name.
+    pub content: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SearchResponse {
+    pub total: usize,
+    pub hits: Vec<Hit>,
+    pub micros: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Status {
+    pub indexed: usize,
+    pub scanning: bool,
+    pub watching: bool,
+    pub content_docs: usize,
+    pub content_building: bool,
+    pub apps: usize,
+    pub last_scan_ms: u64,
+    pub memory_mb: f64,
+    pub roots: Vec<String>,
+}
+
+enum Cmd {
+    Paths(Vec<PathBuf>),
+    Rescan,
+    Content,
+    Shutdown(Sender<()>),
+}
+
+struct Last {
+    q: ParsedQuery,
+    scope: Scope,
+    version: u64,
+    ids: Arc<Vec<u32>>,
+}
+
+enum Src {
+    Entry(u32),
+    App(usize),
+    Doc(u32),
+    Hist(String, Kind),
+}
+
+struct Cand {
+    score: i32,
+    src: Src,
+    path: String,
+}
+
+const APP_BONUS: i32 = 25;
+const CONTENT_SCORE: i32 = 20;
+const TOP_K: usize = 300;
+
+type Listener = Box<dyn Fn(&Status) + Send + Sync>;
+
+pub struct Engine {
+    paths: Paths,
+    settings: RwLock<Settings>,
+    index: RwLock<Index>,
+    apps: RwLock<Arc<Vec<App>>>,
+    content: RwLock<Option<Arc<ContentIndex>>>,
+    history: Mutex<History>,
+    gen: AtomicU64,
+    last: Mutex<Option<Last>>,
+    status: Mutex<Status>,
+    listener: RwLock<Option<Listener>>,
+    tx: Sender<Cmd>,
+    rx: Mutex<Option<Receiver<Cmd>>>,
+    search_pool: rayon::ThreadPool,
+    index_pool: rayon::ThreadPool,
+    content_cancel: Mutex<Arc<AtomicBool>>,
+    stopping: AtomicBool,
+}
+
+fn lower_key(p: &str) -> String {
+    if cfg!(target_os = "linux") { p.to_string() } else { p.to_lowercase() }
+}
+
+fn file_name(p: &str) -> &str {
+    p.rsplit(['/', '\\']).next().unwrap_or(p)
+}
+
+fn parent_of(p: &str) -> &str {
+    match p.rfind(['/', '\\']) {
+        Some(0) => &p[..1],
+        Some(i) => &p[..i],
+        None => "",
+    }
+}
+
+/// Configured roots, expanded, existing, external drives added, nested roots removed.
+pub fn resolve_roots(s: &Settings) -> Vec<String> {
+    let mut v: Vec<String> = s
+        .index
+        .roots
+        .iter()
+        .map(|r| settings::expand(r))
+        .filter(|p| p.is_dir())
+        // Watcher events report real paths; resolve symlinked roots (e.g. /var → /private/var) on Unix.
+        .map(|p| if cfg!(unix) { std::fs::canonicalize(&p).unwrap_or(p) } else { p })
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    if s.index.external {
+        v.extend(drives::external_roots().into_iter().map(|r| settings::normalize(Path::new(&r)).to_string_lossy().into_owned()));
+    }
+    v.sort_by_key(|r| r.len());
+    let mut out: Vec<String> = Vec::new();
+    for r in v {
+        if !out.iter().any(|o| settings::starts_with_path(&r, o)) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+impl Engine {
+    pub fn new(paths: Paths) -> Arc<Engine> {
+        let settings = Settings::load(&paths.settings_file);
+        let history = History::load(&paths.history_file);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        Arc::new(Engine {
+            settings: RwLock::new(settings),
+            index: RwLock::new(Index::new()),
+            apps: RwLock::new(Arc::new(Vec::new())),
+            content: RwLock::new(None),
+            history: Mutex::new(history),
+            gen: AtomicU64::new(0),
+            last: Mutex::new(None),
+            status: Mutex::new(Status::default()),
+            listener: RwLock::new(None),
+            tx,
+            rx: Mutex::new(Some(rx)),
+            search_pool: rayon::ThreadPoolBuilder::new().num_threads(cores).thread_name(|i| format!("seek-search-{i}")).build().expect("search pool"),
+            index_pool: rayon::ThreadPoolBuilder::new()
+                .num_threads(cores.clamp(2, 16))
+                .stack_size(16 << 20)
+                .thread_name(|i| format!("seek-index-{i}"))
+                .build()
+                .expect("index pool"),
+            content_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            stopping: AtomicBool::new(false),
+            paths,
+        })
+    }
+
+    pub fn paths(&self) -> &Paths {
+        &self.paths
+    }
+
+    /// Called from engine threads whenever [`Status`] changes.
+    pub fn on_status(&self, f: impl Fn(&Status) + Send + Sync + 'static) {
+        *self.listener.write() = Some(Box::new(f));
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.lock().clone()
+    }
+
+    fn set_status(&self, f: impl FnOnce(&mut Status)) {
+        let snapshot = {
+            let mut s = self.status.lock();
+            f(&mut s);
+            s.clone()
+        };
+        if let Some(l) = self.listener.read().as_ref() {
+            l(&snapshot);
+        }
+    }
+
+    fn refresh_counts(&self) {
+        let (indexed, mem) = {
+            let idx = self.index.read();
+            (idx.live(), idx.memory_bytes())
+        };
+        let content = self.content.read().clone();
+        let (docs, cmem) = content.map_or((0, 0), |c| (c.len(), c.memory_bytes()));
+        self.set_status(|s| {
+            s.indexed = indexed;
+            s.content_docs = docs;
+            s.memory_mb = ((mem + cmem) as f64 / 1_048_576.0 * 10.0).round() / 10.0;
+        });
+    }
+
+    /// Load the cache and start background threads. Returns quickly.
+    pub fn start(self: &Arc<Self>) {
+        let fp = self.settings.read().index_fingerprint();
+        let t = Instant::now();
+        if let Some(mut idx) = persist::load_index(&self.paths.index_cache, fp) {
+            idx.build_lookup();
+            log::info!("loaded {} cached entries in {:?}", idx.live(), t.elapsed());
+            *self.index.write() = idx;
+            self.refresh_counts();
+            self.spawn_content_build();
+        }
+        let me = self.clone();
+        std::thread::Builder::new().name("seek-apps".into()).spawn(move || me.apps_loop()).expect("apps thread");
+        let me = self.clone();
+        let rx = self.rx.lock().take().expect("start() called twice");
+        std::thread::Builder::new().name("seek-indexer".into()).stack_size(16 << 20).spawn(move || me.indexer_loop(rx)).expect("indexer thread");
+    }
+
+    /// Save state and stop background work (waits up to 3 s).
+    pub fn shutdown(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.content_cancel.lock().store(true, Ordering::SeqCst);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        if self.tx.send(Cmd::Shutdown(tx)).is_ok() {
+            let _ = rx.recv_timeout(Duration::from_secs(3));
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.read().clone()
+    }
+
+    /// Apply and save settings. Re-indexes only if what-to-index changed.
+    pub fn update_settings(&self, mut new: Settings) -> std::io::Result<Settings> {
+        new.sanitize();
+        let old = std::mem::replace(&mut *self.settings.write(), new.clone());
+        new.save(&self.paths.settings_file)?;
+        if old.index_fingerprint() != new.index_fingerprint() {
+            let _ = self.tx.send(Cmd::Rescan);
+        } else if old.index.contents != new.index.contents {
+            let _ = self.tx.send(Cmd::Content);
+        }
+        Ok(new)
+    }
+
+    pub fn request_rescan(&self) {
+        let _ = self.tx.send(Cmd::Rescan);
+    }
+
+    // ───────────────────────────── search ─────────────────────────────
+
+    /// Search; `None` means a newer search started before this one finished.
+    pub fn search(&self, text: &str, scope: Scope, limit: usize) -> Option<SearchResponse> {
+        let t0 = Instant::now();
+        let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let (fuzzy, recency, contents) = {
+            let s = self.settings.read();
+            (s.fuzzy, s.recency, s.index.contents)
+        };
+        let q = ParsedQuery::parse(text, fuzzy);
+        let now = unix_now();
+        let cutoff = format::start_of_yesterday();
+        if q.is_empty() {
+            return Some(self.browse(scope, limit, now, cutoff, recency, t0));
+        }
+
+        let idx = self.index.read();
+        let apps = self.apps.read().clone();
+        let mut cands: Vec<Cand> = Vec::new();
+        let mut total = 0usize;
+
+        if scope != Scope::App {
+            let prev = {
+                let last = self.last.lock();
+                last.as_ref().filter(|l| l.scope == scope && l.version == idx.version() && q.refines(&l.q)).map(|l| l.ids.clone())
+            };
+            let opts = SearchOpts { scope, recent_cutoff: cutoff, now, candidates: prev.as_deref().map(|v| v.as_slice()), k: TOP_K };
+            let raw = self.search_pool.install(|| idx.search(&q, &opts, &self.gen, gen))?;
+            total += raw.total;
+            cands.extend(raw.top.iter().map(|&(score, id)| Cand { score, src: Src::Entry(id), path: idx.path(id) }));
+            *self.last.lock() = Some(Last { q: ParsedQuery::parse(text, fuzzy), scope, version: idx.version(), ids: Arc::new(raw.ids) });
+        }
+
+        let mut m = search::matcher();
+        if matches!(scope, Scope::All | Scope::App) && q.path_terms.is_empty() {
+            for (i, a) in apps.iter().enumerate() {
+                if a.may_match(&q) {
+                    if let Some(s) = search::score_name(&a.name, &q, &mut m) {
+                        total += 1;
+                        cands.push(Cand { score: s + APP_BONUS, src: Src::App(i), path: a.target.clone() });
+                    }
+                }
+            }
+        }
+
+        let mut seen: FxHashSet<String> = cands.iter().map(|c| lower_key(&c.path)).collect();
+        let content_index = if contents && matches!(scope, Scope::All | Scope::File | Scope::Recent) && q.path_terms.is_empty() { self.content.read().clone() } else { None };
+        if let Some(ci) = &content_index {
+            let terms: Vec<String> = q.terms.iter().filter_map(|t| content::content_term(&t.lower)).collect();
+            if !terms.is_empty() && terms.len() == q.terms.len() {
+                let (n, docs) = ci.query(&terms, 200);
+                let shown = docs.len();
+                for d in docs {
+                    let doc = &ci.docs[d as usize];
+                    if (scope == Scope::Recent && doc.mtime < cutoff) || seen.contains(&lower_key(&doc.path)) || idx.find_path(&doc.path).is_none() {
+                        continue;
+                    }
+                    total += 1;
+                    seen.insert(lower_key(&doc.path));
+                    cands.push(Cand { score: CONTENT_SCORE + search::recency_bonus(doc.mtime, now), src: Src::Doc(d), path: doc.path.clone() });
+                }
+                total += n - shown;
+            }
+        }
+
+        if recency {
+            let h = self.history.lock();
+            for c in &mut cands {
+                c.score += h.bonus(&c.path, now);
+            }
+            for item in h.top(now).into_iter().take(400) {
+                let fits = match scope {
+                    Scope::All => true,
+                    Scope::File => item.kind == Kind::File,
+                    Scope::Folder => item.kind == Kind::Folder,
+                    Scope::App => item.kind == Kind::App,
+                    Scope::Recent => item.rec.last >= cutoff,
+                };
+                if !fits || seen.contains(&lower_key(&item.path)) || !q.path_terms.is_empty() {
+                    continue;
+                }
+                if let Some(s) = search::score_name(&item.name, &q, &mut m) {
+                    let exists = item.kind == Kind::App && apps.iter().any(|a| a.target == item.path) || Path::new(&item.path).exists();
+                    if exists {
+                        total += 1;
+                        seen.insert(lower_key(&item.path));
+                        cands.push(Cand { score: s + h.bonus(&item.path, now), path: item.path.clone(), src: Src::Hist(item.name, item.kind) });
+                    }
+                }
+            }
+        }
+
+        cands.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| file_name(&a.path).len().cmp(&file_name(&b.path).len())));
+        cands.truncate(limit);
+        let hits = cands.into_iter().map(|c| self.make_hit(c, &idx, &apps, content_index.as_deref(), &q, &mut m)).collect();
+        if self.gen.load(Ordering::SeqCst) != gen {
+            return None;
+        }
+        Some(SearchResponse { total, hits, micros: t0.elapsed().as_micros() as u64 })
+    }
+
+    fn make_hit(&self, c: Cand, idx: &Index, apps: &[App], ci: Option<&ContentIndex>, q: &ParsedQuery, m: &mut nucleo_matcher::Matcher) -> Hit {
+        let (name, dir, kind, content) = match &c.src {
+            Src::Entry(id) => (idx.name(*id).to_string(), display_path(&idx.dir(*id)), idx.meta(*id).kind(), false),
+            Src::App(i) => (apps[*i].name.clone(), display_path(&apps[*i].dir), Kind::App, false),
+            Src::Doc(d) => {
+                let p = &ci.expect("doc hit without content index").docs[*d as usize].path;
+                (file_name(p).to_string(), display_path(parent_of(p)), Kind::File, true)
+            }
+            Src::Hist(name, kind) => {
+                let dir = if *kind == Kind::App { apps.iter().find(|a| a.target == c.path).map(|a| a.dir.clone()).unwrap_or_default() } else { display_path(parent_of(&c.path)) };
+                (name.clone(), dir, *kind, false)
+            }
+        };
+        let ext = match kind {
+            Kind::Folder => String::new(),
+            Kind::App => "APP".into(),
+            Kind::File => preview::ext_upper(&name),
+        };
+        let hl = search::to_ranges(&search::highlight_name(&name, q, m));
+        Hit { path: c.path, name, dir, kind, ext, hl, content }
+    }
+
+    /// Empty query: things you opened recently, then recently modified files.
+    fn browse(&self, scope: Scope, limit: usize, now: i64, cutoff: i64, recency: bool, t0: Instant) -> SearchResponse {
+        let apps = self.apps.read().clone();
+        let mut hits: Vec<Hit> = Vec::new();
+        let mut seen: FxHashSet<String> = FxHashSet::default();
+        let mut total = 0;
+        if scope == Scope::App {
+            let h = self.history.lock();
+            let mut list: Vec<(i32, &App)> = apps.iter().map(|a| (if recency { h.bonus(&a.target, now) } else { 0 }, a)).collect();
+            list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
+            total = list.len();
+            hits.extend(list.into_iter().take(limit).map(|(_, a)| Hit { path: a.target.clone(), name: a.name.clone(), dir: display_path(&a.dir), kind: Kind::App, ext: "APP".into(), hl: Vec::new(), content: false }));
+            return SearchResponse { total, hits, micros: t0.elapsed().as_micros() as u64 };
+        }
+        if recency {
+            let h = self.history.lock();
+            for item in h.top(now).into_iter().take(20) {
+                let fits = match scope {
+                    Scope::All => true,
+                    Scope::File => item.kind == Kind::File,
+                    Scope::Folder => item.kind == Kind::Folder,
+                    Scope::Recent => item.rec.last >= cutoff,
+                    Scope::App => false,
+                };
+                let exists = if item.kind == Kind::App { apps.iter().any(|a| a.target == item.path) } else { Path::new(&item.path).exists() };
+                if fits && exists {
+                    seen.insert(lower_key(&item.path));
+                    let dir = if item.kind == Kind::App { apps.iter().find(|a| a.target == item.path).map(|a| a.dir.clone()).unwrap_or_default() } else { display_path(parent_of(&item.path)) };
+                    let ext = match item.kind {
+                        Kind::Folder => String::new(),
+                        Kind::App => "APP".into(),
+                        Kind::File => preview::ext_upper(&item.name),
+                    };
+                    hits.push(Hit { path: item.path, name: item.name, dir, kind: item.kind, ext, hl: Vec::new(), content: false });
+                    total += 1;
+                }
+            }
+        }
+        let idx = self.index.read();
+        let (n, ids) = idx.recent(scope, cutoff, limit);
+        total += n;
+        for id in ids {
+            if hits.len() >= limit {
+                break;
+            }
+            let path = idx.path(id);
+            if seen.contains(&lower_key(&path)) {
+                total -= 1;
+                continue;
+            }
+            let name = idx.name(id).to_string();
+            let kind = idx.meta(id).kind();
+            let ext = if kind == Kind::Folder { String::new() } else { preview::ext_upper(&name) };
+            hits.push(Hit { dir: display_path(parent_of(&path)), path, name, kind, ext, hl: Vec::new(), content: false });
+        }
+        SearchResponse { total, hits, micros: t0.elapsed().as_micros() as u64 }
+    }
+
+    /// Right-hand pane: kind, size, modified and a preview.
+    pub fn details(&self, path: &str, kind: Kind) -> Details {
+        let with_preview = self.settings.read().preview;
+        preview::details(path, kind, with_preview)
+    }
+
+    /// Open (or reveal) and remember it for "Rank by recent use".
+    pub fn open(&self, path: &str, name: &str, kind: Kind, reveal: bool) -> std::io::Result<()> {
+        if reveal {
+            actions::reveal(path)?;
+        } else {
+            actions::open(path)?;
+        }
+        let (file, data) = {
+            let mut h = self.history.lock();
+            h.record(path, name, kind, unix_now());
+            h.snapshot()
+        };
+        std::thread::spawn(move || History::save_bytes(&file, &data));
+        Ok(())
+    }
+
+    // ───────────────────────────── background ─────────────────────────────
+
+    fn apps_loop(self: Arc<Self>) {
+        loop {
+            let fast = apps::discover_fast();
+            *self.apps.write() = Arc::new(fast.clone());
+            self.set_status(|s| s.apps = fast.len());
+            let slow = apps::discover_slow(&fast);
+            if !slow.is_empty() {
+                let mut all = fast;
+                all.extend(slow);
+                all.sort_by_key(|a| a.name.to_lowercase());
+                let n = all.len();
+                *self.apps.write() = Arc::new(all);
+                self.set_status(|s| s.apps = n);
+            }
+            for _ in 0..(30 * 60 / 5) {
+                std::thread::sleep(Duration::from_secs(5));
+                if self.stopping.load(Ordering::Relaxed) {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn make_watcher(&self, roots: &[String]) -> Option<notify::RecommendedWatcher> {
+        let tx = self.tx.clone();
+        let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
+            Ok(ev) if ev.need_rescan() => {
+                let _ = tx.send(Cmd::Rescan);
+            }
+            Ok(ev) if !matches!(ev.kind, notify::EventKind::Access(_)) && !ev.paths.is_empty() => {
+                let _ = tx.send(Cmd::Paths(ev.paths));
+            }
+            Ok(_) => {}
+            Err(e) => log::warn!("watcher: {e}"),
+        })
+        .ok()?;
+        let mut any = false;
+        for r in roots {
+            match w.watch(Path::new(r), RecursiveMode::Recursive) {
+                Ok(()) => any = true,
+                Err(e) => log::warn!("cannot watch {r}: {e}"),
+            }
+        }
+        any.then_some(w)
+    }
+
+    fn indexer_loop(self: Arc<Self>, rx: Receiver<Cmd>) {
+        let mut watcher: Option<notify::RecommendedWatcher> = None;
+        let mut need_scan = true;
+        let mut pending: FxHashSet<PathBuf> = FxHashSet::default();
+        let mut first_pending = Instant::now();
+        let mut last_event = Instant::now();
+        let mut dirty = false;
+        let mut last_save = Instant::now();
+        let mut last_drive_check = Instant::now();
+        let mut drives_seen = drives::external_roots();
+
+        loop {
+            if need_scan && !self.stopping.load(Ordering::Relaxed) {
+                need_scan = false;
+                let settings = self.settings();
+                let roots = resolve_roots(&settings);
+                // Watch first so nothing that changes during the scan is missed.
+                drop(watcher.take());
+                watcher = self.make_watcher(&roots);
+                let watching = watcher.is_some();
+                self.set_status(|s| {
+                    s.watching = watching;
+                    s.roots = roots.iter().map(|r| display_path(r)).collect();
+                });
+                self.full_scan(&settings, &roots);
+                if let Err(e) = persist::save_index(&self.paths.index_cache, &self.index.read(), settings.index_fingerprint()) {
+                    log::warn!("could not save index cache: {e}");
+                }
+                dirty = false;
+                last_save = Instant::now();
+                self.spawn_content_build();
+            }
+
+            let timeout = if pending.is_empty() { Duration::from_secs(5) } else { Duration::from_millis(100) };
+            match rx.recv_timeout(timeout) {
+                Ok(Cmd::Paths(ps)) => {
+                    if pending.is_empty() {
+                        first_pending = Instant::now();
+                    }
+                    pending.extend(ps);
+                    last_event = Instant::now();
+                }
+                Ok(Cmd::Rescan) => need_scan = true,
+                Ok(Cmd::Content) => self.spawn_content_build(),
+                Ok(Cmd::Shutdown(ack)) => {
+                    if dirty {
+                        let fp = self.settings.read().index_fingerprint();
+                        let _ = persist::save_index(&self.paths.index_cache, &self.index.read(), fp);
+                    }
+                    let _ = ack.send(());
+                    return;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+
+            if !pending.is_empty() && (last_event.elapsed() >= Duration::from_millis(250) || first_pending.elapsed() >= Duration::from_secs(2)) {
+                let batch = std::mem::take(&mut pending);
+                if self.apply_changes(batch) {
+                    dirty = true;
+                }
+            }
+            if dirty && last_save.elapsed() >= Duration::from_secs(120) {
+                let fp = self.settings.read().index_fingerprint();
+                let _ = persist::save_index(&self.paths.index_cache, &self.index.read(), fp);
+                dirty = false;
+                last_save = Instant::now();
+            }
+            if last_drive_check.elapsed() >= Duration::from_secs(10) {
+                last_drive_check = Instant::now();
+                if self.settings.read().index.external {
+                    let now = drives::external_roots();
+                    if now != drives_seen {
+                        drives_seen = now;
+                        need_scan = true;
+                    }
+                }
+                let idx = self.index.read();
+                if idx.deleted() > 50_000 && idx.deleted() > idx.len() / 4 {
+                    need_scan = true; // compact
+                }
+            }
+        }
+    }
+
+    fn full_scan(&self, s: &Settings, roots: &[String]) {
+        let t0 = Instant::now();
+        let rules = Rules::new(&s.index.skip, s.index.hidden);
+        let progress = AtomicUsize::new(0);
+        let cancel = AtomicBool::new(false);
+        let done = AtomicBool::new(false);
+        self.set_status(|st| st.scanning = true);
+        let had_index = !self.index.read().is_empty();
+        let nodes: Vec<(String, i64, walk::Node)> = std::thread::scope(|sc| {
+            sc.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(250));
+                    if !had_index {
+                        let n = progress.load(Ordering::Relaxed);
+                        self.set_status(|st| st.indexed = n);
+                    }
+                }
+            });
+            let ctx = walk::WalkCtx { rules: &rules, progress: &progress, cancel: &cancel };
+            let out = self.index_pool.install(|| {
+                roots
+                    .par_iter()
+                    .map(|r| {
+                        let mtime = std::fs::metadata(r).map(|m| system_time_to_unix(m.modified())).unwrap_or(0);
+                        (r.clone(), mtime, walk::walk(r, &ctx))
+                    })
+                    .collect()
+            });
+            done.store(true, Ordering::Relaxed);
+            out
+        });
+        let (n, bytes) = nodes.iter().fold((roots.len(), roots.iter().map(|r| r.len()).sum::<usize>()), |(n, b), (_, _, node)| {
+            let (a, c) = walk::count(node);
+            (n + a, b + c)
+        });
+        let mut idx = Index::with_capacity(n, bytes);
+        for (r, mtime, node) in nodes {
+            let rid = idx.push(&r, NO_PARENT, Kind::Folder, mtime, false, true);
+            walk::flatten(node, rid, &mut idx);
+        }
+        idx.finish();
+        idx.build_lookup();
+        {
+            let mut cur = self.index.write();
+            idx.version = cur.version + 1;
+            *cur = idx;
+        }
+        *self.last.lock() = None;
+        let ms = t0.elapsed().as_millis() as u64;
+        log::info!("indexed {n} entries in {ms} ms");
+        self.set_status(|st| {
+            st.scanning = false;
+            st.last_scan_ms = ms;
+        });
+        self.refresh_counts();
+    }
+
+    /// Re-check changed paths against the filesystem; returns true if the index changed.
+    fn apply_changes(&self, batch: FxHashSet<PathBuf>) -> bool {
+        let s = self.settings();
+        let rules = Rules::new(&s.index.skip, s.index.hidden);
+        let mut paths: Vec<String> = batch.into_iter().map(|p| settings::normalize(&p).to_string_lossy().into_owned()).collect();
+        paths.sort_by_key(|p| p.matches(['/', '\\']).count()); // parents before children
+        paths.dedup();
+        let mut changed = false;
+        for p in paths {
+            let md = std::fs::symlink_metadata(&p).ok();
+            let existing = self.index.read().find_path(&p);
+            match (md, existing) {
+                (None, Some(id)) => {
+                    let mut idx = self.index.write();
+                    if !idx.meta(id).is(F_ROOT) {
+                        idx.remove(id);
+                        idx.bump_version();
+                        changed = true;
+                    }
+                }
+                (Some(md), Some(id)) => {
+                    let mut idx = self.index.write();
+                    let was_dir = idx.meta(id).kind() == Kind::Folder;
+                    if was_dir == md.is_dir() {
+                        idx.set_mtime(id, system_time_to_unix(md.modified()));
+                    } else {
+                        idx.remove(id);
+                        idx.bump_version();
+                        drop(idx);
+                        self.add_path(&p, &md, &rules);
+                    }
+                    changed = true;
+                }
+                (Some(md), None) => changed |= self.add_path(&p, &md, &rules),
+                (None, None) => {}
+            }
+        }
+        if changed {
+            *self.last.lock() = None;
+            self.refresh_counts();
+        }
+        changed
+    }
+
+    fn add_path(&self, p: &str, md: &std::fs::Metadata, rules: &Rules) -> bool {
+        let name = file_name(p).to_string();
+        let Some(parent) = self.index.read().find_path(parent_of(p)) else { return false };
+        let hidden = walk::path_is_hidden(p, &name);
+        let is_dir = md.is_dir();
+        if rules.skip_name(&name, hidden) || (is_dir && rules.skip_dir_path(p)) {
+            return false;
+        }
+        let node = if is_dir && !md.file_type().is_symlink() {
+            let (progress, cancel) = (AtomicUsize::new(0), AtomicBool::new(false));
+            let ctx = walk::WalkCtx { rules, progress: &progress, cancel: &cancel };
+            Some(self.index_pool.install(|| walk::walk(p, &ctx)))
+        } else {
+            None
+        };
+        let mut idx = self.index.write();
+        if idx.find_path(p).is_some() || idx.meta(parent).is(F_DELETED) {
+            return false;
+        }
+        let kind = if is_dir { Kind::Folder } else { Kind::File };
+        let id = idx.push(&name, parent, kind, system_time_to_unix(md.modified()), hidden, false);
+        if let Some(node) = node {
+            walk::flatten(node, id, &mut idx);
+        }
+        idx.bump_version();
+        true
+    }
+
+    fn spawn_content_build(self: &Arc<Self>) {
+        if !self.settings.read().index.contents {
+            *self.content.write() = None;
+            self.refresh_counts();
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut cur = self.content_cancel.lock();
+            cur.store(true, Ordering::SeqCst);
+            *cur = cancel.clone();
+        }
+        let files: Vec<Doc> = {
+            let idx = self.index.read();
+            (0..idx.len() as u32)
+                .filter(|&id| {
+                    let m = idx.meta(id);
+                    m.kind() == Kind::File && m.flags & (F_DELETED | F_ROOT) == 0 && {
+                        let name = idx.name(id);
+                        name.rfind('.').is_some_and(|i| content::indexable(&name[i + 1..].to_ascii_lowercase()))
+                    }
+                })
+                .map(|id| Doc { path: idx.path(id), mtime: idx.meta(id).mtime })
+                .collect()
+        };
+        let me = self.clone();
+        std::thread::Builder::new()
+            .name("seek-content".into())
+            .spawn(move || {
+                me.set_status(|s| s.content_building = true);
+                let progress = AtomicUsize::new(0);
+                let t = Instant::now();
+                if let Some(ci) = content::build_index(files, &me.paths.content_cache, &cancel, &progress) {
+                    log::info!("content index: {} documents in {:?}", ci.len(), t.elapsed());
+                    *me.content.write() = Some(Arc::new(ci));
+                }
+                if !cancel.load(Ordering::SeqCst) {
+                    me.set_status(|s| s.content_building = false);
+                }
+                me.refresh_counts();
+            })
+            .expect("content thread");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wait_for(e: &Engine, f: impl Fn(&Status) -> bool) {
+        let t = Instant::now();
+        while !f(&e.status()) {
+            assert!(t.elapsed() < Duration::from_secs(20), "timed out: {:?}", e.status());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn end_to_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("files");
+        std::fs::create_dir_all(root.join("Finance/2026")).unwrap();
+        std::fs::write(root.join("Finance/2026/Invoice-2026-11.pdf"), b"%PDF").unwrap();
+        std::fs::write(root.join("Inventory.xlsx"), b"x").unwrap();
+        std::fs::write(root.join("notes.md"), "the quarterly budget for acme").unwrap();
+        let paths = Paths::in_dirs(&tmp.path().join("cfg"), &tmp.path().join("cache"));
+        let mut s = Settings::default();
+        s.index.roots = vec![root.to_string_lossy().into()];
+        s.index.external = false;
+        s.save(&paths.settings_file).unwrap();
+
+        let e = Engine::new(paths.clone());
+        e.start();
+        wait_for(&e, |s| !s.scanning && s.indexed >= 5 && s.content_docs >= 1);
+
+        let r = e.search("inv", Scope::All, 50).unwrap();
+        let names: Vec<&str> = r.hits.iter().map(|h| h.name.as_str()).collect();
+        assert!(names.contains(&"Invoice-2026-11.pdf"), "{names:?}");
+        assert!(names.contains(&"Inventory.xlsx"));
+        let inv = r.hits.iter().find(|h| h.name == "Invoice-2026-11.pdf").unwrap();
+        assert_eq!(inv.ext, "PDF");
+        assert_eq!(inv.hl, vec![[0, 3]]);
+        assert!(inv.dir.ends_with("2026"));
+
+        // Typing more letters refines the previous result set.
+        let r = e.search("invoi", Scope::All, 50).unwrap();
+        let files: Vec<&str> = r.hits.iter().filter(|h| h.kind != Kind::App).map(|h| h.name.as_str()).collect();
+        assert_eq!(files, vec!["Invoice-2026-11.pdf"]);
+
+        // Text inside documents.
+        let r = e.search("budget", Scope::File, 50).unwrap();
+        assert_eq!(r.hits.len(), 1);
+        assert!(r.hits[0].content);
+
+        // Live updates from the watcher.
+        std::fs::write(root.join("brand-new-report.txt"), b"x").unwrap();
+        let t = Instant::now();
+        loop {
+            let r = e.search("brandnew", Scope::All, 10).unwrap();
+            if r.hits.iter().any(|h| h.name == "brand-new-report.txt") {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(15), "watcher never saw the new file");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::fs::remove_file(root.join("brand-new-report.txt")).unwrap();
+        let t = Instant::now();
+        while e.search("brandnew", Scope::All, 10).unwrap().hits.iter().any(|h| h.name == "brand-new-report.txt") {
+            assert!(t.elapsed() < Duration::from_secs(15), "watcher never saw the delete");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        // Details / preview pane.
+        let d = e.details(&inv.path, Kind::File);
+        assert_eq!((d.badge.as_str(), d.size.as_str(), d.kind_label.as_str()), ("PDF", "4 bytes", "Document"));
+
+        // Settings persist, and the cache makes the next start instant.
+        e.shutdown();
+        let e2 = Engine::new(paths);
+        e2.start();
+        assert!(e2.search("invoice", Scope::File, 10).unwrap().hits.iter().any(|h| h.name == "Invoice-2026-11.pdf"));
+        e2.shutdown();
+    }
+}

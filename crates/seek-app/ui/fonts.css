@@ -1,0 +1,24 @@
+/* Bundled variable fonts (Latin subset), SIL Open Font License 1.1:
+   Inter (rsms/inter), JetBrains Mono (JetBrains), Space Grotesk (Florian Karsten).
+   Characters outside the subset fall back to Segoe UI / system-ui. */
+@font-face {
+  font-family: 'Inter';
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: block;
+  src: url(fonts/inter.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: block;
+  src: url(fonts/jetbrains-mono.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'Space Grotesk';
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: block;
+  src: url(fonts/space-grotesk.woff2) format('woff2');
+}

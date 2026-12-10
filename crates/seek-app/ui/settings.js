@@ -1,0 +1,217 @@
+(() => {
+  const { invoke, listen } = window.Seek;
+  const $ = (id) => document.getElementById(id);
+
+  let st = null; // { settings, settingsFile, status, platform }
+  let recording = false;
+  let hint = null;
+
+  const PRESETS = [['Ctrl', 'Space'], ['Alt', 'Space'], ['Ctrl', 'Shift', 'F'], ['Ctrl', 'Ctrl']];
+  const BEHAVIOR = [
+    ['fuzzy', 'Fuzzy matching', 'invc finds Invoice'],
+    ['recency', 'Rank by recent use', 'Things you open often rise to the top'],
+    ['preview', 'Show preview pane', 'Details for the selected result'],
+    ['clear_on_close', 'Clear query on close', 'Start empty every time'],
+  ];
+  const INDEX_OPTS = [
+    ['contents', 'Search inside documents', 'Text in PDF, DOCX, MD, code'],
+    ['hidden', 'Include hidden files', 'Dotfiles and system folders'],
+    ['external', 'External and network drives', 'Indexed when connected'],
+  ];
+  const THEMES = [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow system']];
+  const DENSITIES = [['compact', 'Compact', 26], ['comfortable', 'Comfortable', 34], ['roomy', 'Roomy', 44]];
+
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  };
+  const fmt = (n) => Number(n || 0).toLocaleString('en-US');
+
+  async function save(patch) {
+    const next = structuredClone(st.settings);
+    patch(next);
+    st.settings = next; // optimistic, so the UI responds instantly
+    render();
+    try {
+      const view = await invoke('set_settings', { settings: next });
+      st = { ...st, ...view };
+      $('saved').className = 'saved';
+      $('saved').textContent = 'Saved instantly to ' + st.settingsFile;
+      hint = null;
+    } catch (e) {
+      const fresh = await invoke('get_state');
+      st = fresh;
+      hint = String(e);
+    }
+    render();
+  }
+
+  function toggle(id, label, sub, on, flip) {
+    const b = el('button', 'switch');
+    b.type = 'button';
+    b.setAttribute('role', 'switch');
+    b.setAttribute('aria-checked', String(on));
+    const t = el('span', 'switch-text');
+    t.append(el('span', 'switch-label', label), el('span', 'switch-sub', sub));
+    const track = el('span', 'track');
+    track.appendChild(el('span', 'knob'));
+    b.append(t, track);
+    b.addEventListener('click', flip);
+    return b;
+  }
+
+  function pill(label, on, onClick, extra) {
+    const b = el('button', 'pill' + (on ? ' on' : '') + (extra ? ' ' + extra : ''), label);
+    b.type = 'button';
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  function comboLabel(c) {
+    return c[0] === c[1] && c.length === 2 ? 'Double-tap ' + c[0] : c.join(' + ');
+  }
+
+  function render() {
+    const s = st.settings;
+    SeekTheme.apply({ ...s, theme: 'dark', density: 'comfortable', preview: true }); // settings page itself stays dark
+    document.documentElement.style.setProperty('--accent', s.accent);
+    $('saved').textContent = $('saved').textContent || 'Saved instantly to ' + st.settingsFile;
+
+    // Hotkey
+    const combo = $('combo');
+    combo.replaceChildren(...s.hotkey.map((k) => el('kbd', null, k)));
+    const rec = $('recorder');
+    rec.classList.toggle('rec', recording);
+    const h = $('rec-hint');
+    h.className = 'rec-hint' + (hint ? ' error' : '');
+    h.textContent = hint || (recording ? 'Press your new combination…' : 'Click, then press any key combination');
+    $('presets').replaceChildren(
+      ...PRESETS.map((p) =>
+        pill(comboLabel(p), p.join('+') === s.hotkey.join('+'), () => {
+          recording = false;
+          save((n) => (n.hotkey = p));
+        }, 'preset'),
+      ),
+    );
+
+    // Behavior
+    $('behavior').replaceChildren(...BEHAVIOR.map(([id, label, sub]) => toggle(id, label, sub, s[id], () => save((n) => (n[id] = !n[id])))));
+
+    // Index
+    $('roots').replaceChildren(
+      ...s.index.roots.map((path, i) => {
+        const row = el('div', 'root');
+        row.appendChild($('icon-folder').content.cloneNode(true));
+        row.appendChild(el('span', 'root-path', path === '~' ? '~ (home)' : path));
+        const x = el('button', 'remove', '×');
+        x.type = 'button';
+        x.setAttribute('aria-label', 'Remove location');
+        x.addEventListener('click', () => save((n) => n.index.roots.splice(i, 1)));
+        row.appendChild(x);
+        return row;
+      }),
+    );
+    $('skips').replaceChildren(...s.index.skip.map((k) => el('span', 'chip', k)));
+    $('index-opts').replaceChildren(...INDEX_OPTS.map(([id, label, sub]) => toggle(id, label, sub, s.index[id], () => save((n) => (n.index[id] = !n.index[id])))));
+    renderStatus();
+
+    // Look and feel
+    $('themes').replaceChildren(...THEMES.map(([id, label]) => pill(label, s.theme === id, () => save((n) => (n.theme = id)))));
+    $('densities').replaceChildren(...DENSITIES.map(([id, label]) => pill(label, s.density === id, () => save((n) => (n.density = id)))));
+    $('accents').replaceChildren(
+      ...SeekTheme.ACCENTS.map(([name, hex]) => {
+        const b = el('button', 'swatch' + (s.accent.toLowerCase() === hex ? ' on' : ''));
+        b.type = 'button';
+        b.style.background = hex;
+        b.setAttribute('aria-label', name);
+        b.title = name;
+        b.addEventListener('click', () => save((n) => (n.accent = hex)));
+        return b;
+      }),
+    );
+    const light = s.theme === 'light' || (s.theme === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
+    $('pv').classList.toggle('light', light);
+    const rowH = DENSITIES.find((d) => d[0] === s.density)[2];
+    $('pv-rows').replaceChildren(
+      ...['Quarterly report.pdf', 'reports', 'Report draft.docx'].map((label, i) => {
+        const r = el('div', 'pv-row' + (i === 0 ? ' first' : ''));
+        r.style.height = rowH + 'px';
+        r.append(el('span', 'pv-dot'), el('span', null, label));
+        return r;
+      }),
+    );
+  }
+
+  function renderStatus() {
+    const s = st.status;
+    const w = $('watch');
+    if (s.scanning) {
+      w.className = 'watch busy';
+      $('watch-text').textContent = s.indexed ? 'Indexing… ' + fmt(s.indexed) + ' items' : 'Indexing…';
+    } else if (s.watching) {
+      w.className = 'watch';
+      $('watch-text').textContent = 'Watching for changes';
+    } else {
+      w.className = 'watch off';
+      $('watch-text').textContent = 'Not watching';
+    }
+    const parts = [fmt(s.indexed) + ' items', fmt(s.apps) + ' apps'];
+    if (st.settings.index.contents) parts.push(fmt(s.content_docs) + ' documents' + (s.content_building ? ' (updating…)' : ''));
+    parts.push(s.memory_mb + ' MB');
+    if (s.last_scan_ms) parts.push('full scan ' + (s.last_scan_ms / 1000).toFixed(1) + ' s');
+    $('stats').textContent = parts.join(' · ');
+  }
+
+  // Hotkey recorder (same rules as the design).
+  const rec = $('recorder');
+  rec.addEventListener('click', () => {
+    recording = true;
+    hint = null;
+    render();
+  });
+  rec.addEventListener('blur', () => {
+    recording = false;
+    render();
+  });
+  rec.addEventListener('keydown', (e) => {
+    if (!recording) return;
+    e.preventDefault();
+    if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+    const c = [];
+    if (e.ctrlKey) c.push('Ctrl');
+    if (e.metaKey) c.push(st.platform === 'macos' ? 'Cmd' : 'Win');
+    if (e.altKey) c.push('Alt');
+    if (e.shiftKey) c.push('Shift');
+    // Use the physical key so Shift/Alt don't change what is recorded.
+    const key = e.code.startsWith('Key') ? e.code.slice(3) : e.code.startsWith('Digit') ? e.code.slice(5) : e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+    c.push(key);
+    recording = false;
+    save((n) => (n.hotkey = c));
+  });
+
+  $('add-root').addEventListener('click', async () => {
+    const p = await invoke('pick_folder');
+    if (p && !st.settings.index.roots.includes(p)) save((n) => n.index.roots.push(p));
+  });
+  $('back').addEventListener('click', (e) => {
+    e.preventDefault();
+    invoke('close_settings');
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !recording) invoke('close_settings');
+  });
+
+  listen('seek://status', (e) => {
+    if (!st) return;
+    st.status = e.payload;
+    renderStatus();
+  });
+
+  invoke('get_state').then((s) => {
+    st = s;
+    $('saved').textContent = 'Saved instantly to ' + st.settingsFile;
+    render();
+  });
+})();

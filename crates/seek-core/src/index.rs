@@ -1,0 +1,399 @@
+//! Compact, cache-friendly file index.
+//!
+//! Struct-of-arrays layout: the hot prefilter loop touches only `masks`
+//! (8 bytes per entry, sequential), so a million files is an 8 MB linear scan
+//! before any string is looked at. Paths are never stored: each entry keeps
+//! its parent id, and full paths are rebuilt only for the ~100 results shown.
+
+use crate::types::Kind;
+use bytemuck::{Pod, Zeroable};
+use rustc_hash::{FxHashMap, FxHasher};
+use std::hash::{Hash, Hasher};
+
+pub const NO_PARENT: u32 = u32::MAX;
+
+pub const F_DELETED: u8 = 1;
+pub const F_HIDDEN: u8 = 2;
+pub const F_ASCII: u8 = 4;
+pub const F_ROOT: u8 = 8;
+
+/// 24 bytes, no padding, so the whole array can be written and read as raw bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct Meta {
+    pub mtime: i64,
+    pub name_off: u32,
+    pub parent: u32,
+    pub name_len: u16,
+    pub kind: u8,
+    pub flags: u8,
+    pub depth: u16,
+    pub _pad: u16,
+}
+
+impl Meta {
+    #[inline]
+    pub fn kind(&self) -> Kind {
+        Kind::from_u8(self.kind)
+    }
+    #[inline]
+    pub fn is(&self, flag: u8) -> bool {
+        self.flags & flag != 0
+    }
+}
+
+#[derive(Default)]
+pub struct Index {
+    pub(crate) meta: Vec<Meta>,
+    pub(crate) masks: Vec<u64>,
+    pub(crate) names: Vec<u8>,
+    pub(crate) roots: Vec<u32>,
+    pub(crate) deleted: usize,
+    /// Bumped on every mutation; invalidates incremental-search caches.
+    pub(crate) version: u64,
+    lookup: FxHashMap<u64, u32>,
+    lookup_ready: bool,
+}
+
+/// Bitmask of which characters occur in a name (a–z, 0–9, `.`, `_`, `-`, other).
+/// Names with non-ASCII characters get all bits so Unicode folding is never wrongly rejected.
+pub fn char_mask(s: &str) -> u64 {
+    let mut m = 0u64;
+    for &b in s.as_bytes() {
+        if b >= 0x80 {
+            return u64::MAX;
+        }
+        m |= mask_bit(b);
+    }
+    m
+}
+
+/// Mask a query term must be a subset of. Non-ASCII query characters add nothing.
+pub fn query_mask(s: &str) -> u64 {
+    s.bytes().filter(|b| *b < 0x80).fold(0, |m, b| m | mask_bit(b))
+}
+
+#[inline]
+fn mask_bit(b: u8) -> u64 {
+    match b.to_ascii_lowercase() {
+        c @ b'a'..=b'z' => 1 << (c - b'a'),
+        c @ b'0'..=b'9' => 1 << (26 + (c - b'0')),
+        b'.' => 1 << 36,
+        b'_' => 1 << 37,
+        b'-' => 1 << 38,
+        b' ' => 0,
+        _ => 1 << 39,
+    }
+}
+
+fn name_key(parent: u32, name: &str) -> u64 {
+    let mut h = FxHasher::default();
+    parent.hash(&mut h);
+    if name.is_ascii() {
+        for b in name.bytes() {
+            h.write_u8(b.to_ascii_lowercase());
+        }
+    } else {
+        for c in name.chars().flat_map(char::to_lowercase) {
+            h.write_u32(c as u32);
+        }
+    }
+    h.finish()
+}
+
+fn names_equal(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || (!a.is_ascii() && a.to_lowercase() == b.to_lowercase())
+}
+
+fn truncate(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+impl Index {
+    pub fn new() -> Index {
+        Index::default()
+    }
+
+    pub fn with_capacity(entries: usize, name_bytes: usize) -> Index {
+        Index {
+            meta: Vec::with_capacity(entries),
+            masks: Vec::with_capacity(entries),
+            names: Vec::with_capacity(name_bytes),
+            ..Index::default()
+        }
+    }
+
+    pub(crate) fn from_parts(meta: Vec<Meta>, masks: Vec<u64>, names: Vec<u8>) -> Index {
+        let mut idx = Index { meta, masks, names, ..Index::default() };
+        idx.finish();
+        idx
+    }
+
+    /// Recompute derived state after a bulk build or load.
+    pub fn finish(&mut self) {
+        self.roots = (0..self.meta.len() as u32).filter(|&i| self.meta[i as usize].is(F_ROOT) && !self.meta[i as usize].is(F_DELETED)).collect();
+        self.deleted = self.meta.iter().filter(|m| m.is(F_DELETED)).count();
+        self.version += 1;
+    }
+
+    /// Total entries including deleted ones.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.meta.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.meta.is_empty()
+    }
+
+    /// Entries that would show up in search.
+    pub fn live(&self) -> usize {
+        self.meta.len() - self.deleted - self.roots.len()
+    }
+
+    pub fn deleted(&self) -> usize {
+        self.deleted
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        self.meta.capacity() * std::mem::size_of::<Meta>() + self.masks.capacity() * 8 + self.names.capacity() + self.lookup.capacity() * 16
+    }
+
+    #[inline]
+    pub fn meta(&self, id: u32) -> &Meta {
+        &self.meta[id as usize]
+    }
+
+    #[inline]
+    pub fn name(&self, id: u32) -> &str {
+        let m = &self.meta[id as usize];
+        let bytes = &self.names[m.name_off as usize..m.name_off as usize + m.name_len as usize];
+        // SAFETY: `names` only ever receives bytes from `&str` values (push) or is
+        // validated as UTF-8 with in-bounds, char-aligned offsets on load.
+        unsafe { std::str::from_utf8_unchecked(bytes) }
+    }
+
+    pub fn push(&mut self, name: &str, parent: u32, kind: Kind, mtime: i64, hidden: bool, root: bool) -> u32 {
+        let id = self.meta.len() as u32;
+        let name = truncate(name, u16::MAX as usize);
+        let depth = if parent == NO_PARENT { 0 } else { self.meta[parent as usize].depth.saturating_add(1) };
+        let mut flags = 0;
+        if hidden {
+            flags |= F_HIDDEN;
+        }
+        if name.is_ascii() {
+            flags |= F_ASCII;
+        }
+        if root {
+            flags |= F_ROOT;
+            self.roots.push(id);
+        }
+        self.meta.push(Meta {
+            mtime,
+            name_off: self.names.len() as u32,
+            parent,
+            name_len: name.len() as u16,
+            kind: kind as u8,
+            flags,
+            depth,
+            _pad: 0,
+        });
+        self.masks.push(char_mask(name));
+        self.names.extend_from_slice(name.as_bytes());
+        if self.lookup_ready && parent != NO_PARENT {
+            self.lookup.insert(name_key(parent, name), id);
+        }
+        id
+    }
+
+    pub fn bump_version(&mut self) {
+        self.version += 1;
+    }
+
+    /// Full path, rebuilt from the parent chain.
+    pub fn path(&self, id: u32) -> String {
+        let mut chain = [0u32; 64];
+        let mut n = 0;
+        let mut cur = id;
+        let mut long: Vec<u32> = Vec::new();
+        while cur != NO_PARENT {
+            if n < chain.len() {
+                chain[n] = cur;
+            } else {
+                if long.is_empty() {
+                    long.extend_from_slice(&chain);
+                }
+                long.push(cur);
+            }
+            n += 1;
+            cur = self.meta[cur as usize].parent;
+        }
+        let ids: &[u32] = if long.is_empty() { &chain[..n] } else { &long };
+        let mut s = String::with_capacity(96);
+        for (i, &c) in ids.iter().rev().enumerate() {
+            if i > 0 && !s.ends_with(['/', '\\']) {
+                s.push(std::path::MAIN_SEPARATOR);
+            }
+            s.push_str(self.name(c));
+        }
+        s
+    }
+
+    /// Path of the containing folder ("" for roots).
+    pub fn dir(&self, id: u32) -> String {
+        match self.meta[id as usize].parent {
+            NO_PARENT => String::new(),
+            p => self.path(p),
+        }
+    }
+
+    pub fn build_lookup(&mut self) {
+        let mut map = FxHashMap::with_capacity_and_hasher(self.meta.len(), Default::default());
+        for id in 0..self.meta.len() as u32 {
+            let m = &self.meta[id as usize];
+            if m.parent != NO_PARENT && !m.is(F_DELETED) {
+                map.insert(name_key(m.parent, self.name(id)), id);
+            }
+        }
+        self.lookup = map;
+        self.lookup_ready = true;
+    }
+
+    pub fn find_child(&self, parent: u32, name: &str) -> Option<u32> {
+        let id = *self.lookup.get(&name_key(parent, name))?;
+        let m = &self.meta[id as usize];
+        (m.parent == parent && !m.is(F_DELETED) && names_equal(self.name(id), name)).then_some(id)
+    }
+
+    /// Resolve an absolute path to an entry id (needs [`build_lookup`](Self::build_lookup)).
+    pub fn find_path(&self, path: &str) -> Option<u32> {
+        let root = self
+            .roots
+            .iter()
+            .copied()
+            .filter(|&r| !self.meta[r as usize].is(F_DELETED) && crate::settings::starts_with_path(path, self.name(r)))
+            .max_by_key(|&r| self.meta[r as usize].name_len)?;
+        let rest = &path[self.name(root).len()..];
+        let mut cur = root;
+        for comp in rest.split(['/', '\\']).filter(|c| !c.is_empty()) {
+            cur = self.find_child(cur, comp)?;
+        }
+        Some(cur)
+    }
+
+    pub fn set_mtime(&mut self, id: u32, mtime: i64) {
+        self.meta[id as usize].mtime = mtime;
+    }
+
+    /// Delete an entry and, for folders, everything below it.
+    pub fn remove(&mut self, id: u32) {
+        let i = id as usize;
+        if self.meta[i].is(F_DELETED) {
+            return;
+        }
+        self.meta[i].flags |= F_DELETED;
+        self.deleted += 1;
+        if self.meta[i].kind() == Kind::Folder {
+            // Children always have larger ids than their parent, so one forward pass
+            // marks the whole subtree.
+            for j in i + 1..self.meta.len() {
+                let p = self.meta[j].parent;
+                if p != NO_PARENT && self.meta[p as usize].is(F_DELETED) && !self.meta[j].is(F_DELETED) {
+                    self.meta[j].flags |= F_DELETED;
+                    self.deleted += 1;
+                }
+            }
+        }
+        if self.meta[i].is(F_ROOT) {
+            self.roots.retain(|&r| r != id);
+        }
+    }
+
+    /// Copy without deleted entries (used before saving).
+    pub fn compacted(&self) -> Index {
+        let mut remap = vec![NO_PARENT; self.meta.len()];
+        let live = self.meta.len() - self.deleted;
+        let mut out = Index::with_capacity(live, self.names.len());
+        for id in 0..self.meta.len() {
+            let m = self.meta[id];
+            if m.is(F_DELETED) {
+                continue;
+            }
+            let parent = if m.parent == NO_PARENT { NO_PARENT } else { remap[m.parent as usize] };
+            remap[id] = out.meta.len() as u32;
+            let name = self.name(id as u32);
+            out.meta.push(Meta { name_off: out.names.len() as u32, parent, ..m });
+            out.masks.push(self.masks[id]);
+            out.names.extend_from_slice(name.as_bytes());
+        }
+        out.finish();
+        out
+    }
+
+    pub(crate) fn parts(&self) -> (&[Meta], &[u64], &[u8]) {
+        (&self.meta, &self.masks, &self.names)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Index {
+        let mut idx = Index::new();
+        let root = idx.push("/home/u", NO_PARENT, Kind::Folder, 0, false, true);
+        let docs = idx.push("Documents", root, Kind::Folder, 0, false, false);
+        idx.push("Invoice.pdf", docs, Kind::File, 0, false, false);
+        let sub = idx.push("Finance", docs, Kind::Folder, 0, false, false);
+        idx.push("taxes.xlsx", sub, Kind::File, 0, false, false);
+        idx.finish();
+        idx.build_lookup();
+        idx
+    }
+
+    #[test]
+    fn paths_and_lookup() {
+        let idx = sample();
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(idx.path(2), format!("/home/u{sep}Documents{sep}Invoice.pdf"));
+        assert_eq!(idx.find_path("/home/u/Documents/invoice.PDF"), Some(2));
+        assert_eq!(idx.find_path("/home/u/Documents/Finance/taxes.xlsx"), Some(4));
+        assert_eq!(idx.find_path("/home/u/nope"), None);
+        assert_eq!(idx.find_path("/home/u"), Some(0));
+    }
+
+    #[test]
+    fn remove_subtree_and_compact() {
+        let mut idx = sample();
+        idx.remove(1);
+        assert_eq!(idx.live(), 0);
+        let c = idx.compacted();
+        assert_eq!(c.len(), 1);
+        let mut idx = sample();
+        idx.remove(3);
+        let c = idx.compacted();
+        assert_eq!(c.len(), 3);
+        assert_eq!(c.name(2), "Invoice.pdf");
+        assert_eq!(c.meta(2).parent, 1);
+    }
+
+    #[test]
+    fn masks() {
+        assert_eq!(char_mask("ab") & query_mask("ba"), query_mask("ab"));
+        assert_ne!(char_mask("abc") & query_mask("z"), query_mask("z"));
+        assert_eq!(char_mask("café"), u64::MAX);
+        assert_eq!(query_mask("Inv"), query_mask("inv"));
+    }
+}

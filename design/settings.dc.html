@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<title>Seek settings</title>
+<script src="460cd422-e7c8-49e2-8bb0-1e21c911d8f3"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</style>
+<style>
+body{margin:0}
+a{color:#f2b35a}a:hover{color:#ffd08a}
+button:focus-visible{outline:2px solid #f2b35a;outline-offset:2px}
+</style>
+</helmet>
+<div style="width: 1280px; height: 800px; box-sizing: border-box; background: #12110f; font-family: Inter, system-ui, sans-serif; color: #ece9e2; padding: 28px 36px; display: flex; flex-direction: column; gap: 22px">
+
+  <header style="display: flex; justify-content: space-between; align-items: center">
+    <div style="display: flex; align-items: baseline; gap: 14px">
+      <h1 style="margin: 0; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 28px; font-weight: 600; color: #f5f2ea">Settings</h1>
+      <span style="font-size: 13px; color: #8f8b82">Saved instantly to ~/.config/seek/settings.toml</span>
+    </div>
+    <a href="Main.dc.html" style="font-size: 13px; text-decoration: none; display: flex; align-items: center; gap: 6px; padding: 10px 14px; border: 1px solid #34312b; border-radius: 8px">Back to launcher</a>
+  </header>
+
+  <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; flex: 1; min-height: 0">
+
+    <div style="display: flex; flex-direction: column; gap: 20px">
+      <section style="background: #1b1a17; border: 1px solid #2c2a25; border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 14px">
+        <h2 style="margin: 0; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 16px; font-weight: 600">Activation hotkey</h2>
+        <button type="button" sc-camel-on-click="{{startRec}}" sc-camel-on-key-down="{{onRecKey}}" sc-camel-on-blur="{{stopRec}}" style="{{recStyle}}">
+          <span style="display: flex; gap: 6px; flex-wrap: wrap; justify-content: center">
+            <sc-for list="{{combo}}" as="k" hint-placeholder-count="2">
+              <kbd style="font-family: 'JetBrains Mono', monospace; font-size: 15px; padding: 6px 12px; border: 1px solid #4a463e; border-bottom-width: 3px; border-radius: 8px; background: #24221e; color: #f5f2ea">{{k}}</kbd>
+            </sc-for>
+          </span>
+          <span style="font-size: 12px; color: #a29e94">{{recHint}}</span>
+        </button>
+        <div style="display: flex; flex-direction: column; gap: 6px">
+          <span style="font-size: 12px; color: #8f8b82">Presets</span>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px">
+            <sc-for list="{{presets}}" as="p" hint-placeholder-count="4">
+              <button type="button" sc-camel-on-click="{{p.pick}}" style="{{p.style}}">{{p.label}}</button>
+            </sc-for>
+          </div>
+        </div>
+      </section>
+
+      <section style="background: #1b1a17; border: 1px solid #2c2a25; border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 4px">
+        <h2 style="margin: 0 0 8px; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 16px; font-weight: 600">Behavior</h2>
+        <sc-for list="{{behavior}}" as="t" hint-placeholder-count="4">
+          <button type="button" role="switch" aria-checked="{{t.on}}" sc-camel-on-click="{{t.flip}}" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; background: transparent; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left">
+            <span style="display: flex; flex-direction: column; gap: 2px">
+              <span style="font-size: 13px; color: #ece9e2">{{t.label}}</span>
+              <span style="font-size: 11px; color: #8f8b82">{{t.sub}}</span>
+            </span>
+            <span style="{{t.track}}"><span style="{{t.knob}}"></span></span>
+          </button>
+        </sc-for>
+      </section>
+    </div>
+
+    <section style="background: #1b1a17; border: 1px solid #2c2a25; border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 14px">
+      <div style="display: flex; justify-content: space-between; align-items: center">
+        <h2 style="margin: 0; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 16px; font-weight: 600">What to index</h2>
+        <span style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #9fd8a4"><span style="width: 8px; height: 8px; border-radius: 50%; background: #6cc27a"></span>Watching for changes</span>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <span style="font-size: 12px; color: #8f8b82">Included locations</span>
+        <sc-for list="{{roots}}" as="r" hint-placeholder-count="4">
+          <div style="display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; background: #201f1b">
+            <svg width="16" height="16" sc-camel-view-box="0 0 24 24" fill="none" stroke="#f2b35a" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"></path></svg>
+            <span style="flex: 1; font-family: 'JetBrains Mono', monospace; font-size: 12px">{{r.path}}</span>
+            <button type="button" aria-label="Remove location" sc-camel-on-click="{{r.remove}}" style="width: 28px; height: 28px; border: 0; background: transparent; color: #8f8b82; cursor: pointer; font-size: 16px; border-radius: 6px">×</button>
+          </div>
+        </sc-for>
+        <button type="button" sc-camel-on-click="{{addRoot}}" style="min-height: 38px; border: 1px dashed #4a463e; background: transparent; color: #c9c5bb; border-radius: 8px; font: inherit; font-size: 12px; cursor: pointer">+ Add folder or drive</button>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <span style="font-size: 12px; color: #8f8b82">Always skip</span>
+        <div style="display: flex; flex-wrap: wrap; gap: 6px">
+          <sc-for list="{{skips}}" as="s" hint-placeholder-count="5">
+            <span style="font-family: 'JetBrains Mono', monospace; font-size: 11px; padding: 4px 8px; border-radius: 6px; background: #26241f; color: #c9c5bb">{{s}}</span>
+          </sc-for>
+        </div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 4px">
+        <sc-for list="{{indexOpts}}" as="t" hint-placeholder-count="3">
+          <button type="button" role="switch" aria-checked="{{t.on}}" sc-camel-on-click="{{t.flip}}" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; background: transparent; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left">
+            <span style="display: flex; flex-direction: column; gap: 2px">
+              <span style="font-size: 13px; color: #ece9e2">{{t.label}}</span>
+              <span style="font-size: 11px; color: #8f8b82">{{t.sub}}</span>
+            </span>
+            <span style="{{t.track}}"><span style="{{t.knob}}"></span></span>
+          </button>
+        </sc-for>
+      </div>
+    </section>
+
+    <section style="background: #1b1a17; border: 1px solid #2c2a25; border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 14px">
+      <h2 style="margin: 0; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 16px; font-weight: 600">Look and feel</h2>
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <span style="font-size: 12px; color: #8f8b82">Theme</span>
+        <div style="display: flex; gap: 4px; padding: 3px; background: #201f1b; border-radius: 9px">
+          <sc-for list="{{themes}}" as="o" hint-placeholder-count="3">
+            <button type="button" sc-camel-on-click="{{o.pick}}" style="{{o.style}}">{{o.label}}</button>
+          </sc-for>
+        </div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <span style="font-size: 12px; color: #8f8b82">Accent</span>
+        <div style="display: flex; gap: 10px">
+          <sc-for list="{{accents}}" as="a" hint-placeholder-count="5">
+            <button type="button" aria-label="{{a.name}}" sc-camel-on-click="{{a.pick}}" style="{{a.style}}"></button>
+          </sc-for>
+        </div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <span style="font-size: 12px; color: #8f8b82">Density</span>
+        <div style="display: flex; gap: 4px; padding: 3px; background: #201f1b; border-radius: 9px">
+          <sc-for list="{{densities}}" as="o" hint-placeholder-count="3">
+            <button type="button" sc-camel-on-click="{{o.pick}}" style="{{o.style}}">{{o.label}}</button>
+          </sc-for>
+        </div>
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <span style="font-size: 12px; color: #8f8b82">Preview</span>
+        <div style="{{pv.panel}}">
+          <div style="{{pv.bar}}">
+            <svg width="14" height="14" sc-camel-view-box="0 0 24 24" fill="none" stroke="{{accent}}" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+            <span>report</span>
+          </div>
+          <sc-for list="{{pv.rows}}" as="row" hint-placeholder-count="3">
+            <div style="{{row.style}}">
+              <span style="{{row.dot}}"></span>
+              <span>{{row.label}}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script="" data-props="{&quot;$preview&quot;:{&quot;width&quot;:1280,&quot;height&quot;:800}}">
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = {
+      combo: ['Ctrl', 'Space'], rec: false, theme: 'dark', accent: '#f2b35a', density: 'comfortable',
+      roots: ['~ (home)', '/Applications', '/Volumes/Archive'],
+      t: { fuzzy: true, recency: true, preview: true, clear: false, hidden: false, contents: true, external: true }
+    };
+  }
+  pill(on, extra) {
+    return 'font: inherit; font-size: 12px; font-weight: 500; min-height: 32px; padding: 6px 12px; border-radius: 7px; cursor: pointer; border: 0; ' +
+      'background: ' + (on ? '#3a362e' : 'transparent') + '; color: ' + (on ? '#f5f2ea' : '#a29e94') + (extra || '');
+  }
+  toggles(list) {
+    return list.map(([id, label, sub]) => {
+      const on = this.state.t[id];
+      return {
+        label, sub, on: on ? 'true' : 'false',
+        flip: () => this.setState({ t: { ...this.state.t, [id]: !on } }),
+        track: 'width: 36px; height: 20px; border-radius: 999px; flex-shrink: 0; position: relative; background: ' + (on ? this.state.accent : '#3a3731'),
+        knob: 'position: absolute; top: 2px; left: ' + (on ? '18px' : '2px') + '; width: 16px; height: 16px; border-radius: 50%; background: ' + (on ? '#1b1a17' : '#a29e94')
+      };
+    });
+  }
+  renderVals() {
+    const st = this.state;
+    const presetList = [['Ctrl', 'Space'], ['Alt', 'Space'], ['Ctrl', 'Shift', 'F'], ['Ctrl', 'Ctrl']];
+    const light = st.theme === 'light';
+    const rowH = { compact: 26, comfortable: 34, roomy: 44 }[st.density];
+    return {
+      combo: st.combo,
+      recHint: st.rec ? 'Press your new combination…' : 'Click, then press any key combination',
+      recStyle: 'display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 20px; border-radius: 10px; cursor: pointer; font: inherit; color: inherit; background: #161512; border: 1px ' + (st.rec ? 'solid ' + st.accent : 'dashed #4a463e'),
+      startRec: () => this.setState({ rec: true }),
+      stopRec: () => this.setState({ rec: false }),
+      onRecKey: (e) => {
+        if (!st.rec) return;
+        e.preventDefault();
+        if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+        const c = [];
+        if (e.ctrlKey) c.push('Ctrl');
+        if (e.metaKey) c.push('Cmd');
+        if (e.altKey) c.push('Alt');
+        if (e.shiftKey) c.push('Shift');
+        c.push(e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key);
+        this.setState({ combo: c, rec: false });
+      },
+      presets: presetList.map((p) => {
+        const on = p.join('+') === st.combo.join('+');
+        return { label: p[0] === p[1] ? 'Double-tap Ctrl' : p.join(' + '), pick: () => this.setState({ combo: p, rec: false }),
+          style: this.pill(on, '; border: 1px solid ' + (on ? st.accent : '#34312b')) };
+      }),
+      behavior: this.toggles([
+        ['fuzzy', 'Fuzzy matching', 'invc finds Invoice'],
+        ['recency', 'Rank by recent use', 'Things you open often rise to the top'],
+        ['preview', 'Show preview pane', 'Details for the selected result'],
+        ['clear', 'Clear query on close', 'Start empty every time']
+      ]),
+      indexOpts: this.toggles([
+        ['contents', 'Search inside documents', 'Text in PDF, DOCX, MD, code'],
+        ['hidden', 'Include hidden files', 'Dotfiles and system folders'],
+        ['external', 'External and network drives', 'Indexed when connected']
+      ]),
+      roots: st.roots.map((path, i) => ({ path, remove: () => this.setState({ roots: st.roots.filter((_, j) => j !== i) }) })),
+      addRoot: () => this.setState({ roots: [...st.roots, '~/New folder'] }),
+      skips: ['node_modules', '.git', 'bin/obj', '~/Library/Caches', '*.tmp'],
+      themes: [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow system']].map(([id, label]) => ({ label, pick: () => this.setState({ theme: id }), style: this.pill(st.theme === id, '; flex: 1') })),
+      densities: [['compact', 'Compact'], ['comfortable', 'Comfortable'], ['roomy', 'Roomy']].map(([id, label]) => ({ label, pick: () => this.setState({ density: id }), style: this.pill(st.density === id, '; flex: 1') })),
+      accents: [['Amber', '#f2b35a'], ['Sky', '#8fc3ff'], ['Mint', '#7fd6a8'], ['Rose', '#f29bb3'], ['Lilac', '#b9a2f5']].map(([name, hex]) => ({
+        name, pick: () => this.setState({ accent: hex }),
+        style: 'width: 32px; height: 32px; border-radius: 50%; cursor: pointer; background: ' + hex + '; border: 3px solid ' + (st.accent === hex ? '#f5f2ea' : '#1b1a17') + '; box-shadow: 0 0 0 1px #34312b'
+      })),
+      accent: st.accent,
+      pv: {
+        panel: 'border-radius: 10px; overflow: hidden; border: 1px solid ' + (light ? '#d8d4ca' : '#34312b') + '; background: ' + (light ? '#f7f5f0' : '#161512') + '; color: ' + (light ? '#24221e' : '#ece9e2') + '; font-size: 12px',
+        bar: 'display: flex; align-items: center; gap: 8px; padding: 10px 12px; font-size: 14px; border-bottom: 1px solid ' + (light ? '#e3dfd6' : '#2c2a25'),
+        rows: ['Quarterly report.pdf', 'reports', 'Report draft.docx'].map((label, i) => ({
+          label,
+          style: 'display: flex; align-items: center; gap: 8px; padding: 0 12px; height: ' + rowH + 'px; background: ' + (i === 0 ? (light ? '#ece8df' : '#2a2721') : 'transparent'),
+          dot: 'width: 8px; height: 8px; border-radius: 2px; background: ' + (i === 0 ? st.accent : (light ? '#b9b5ab' : '#4a463e'))
+        }))
+      }
+    };
+  }
+}
+</script>
+
+
+</body></html>

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Seek settings</title>
+<link rel="stylesheet" href="fonts.css">
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<div class="page">
+  <header class="head">
+    <div class="title">
+      <h1>Settings</h1>
+      <span class="saved" id="saved">Saved instantly</span>
+    </div>
+    <a href="#" class="back" id="back">Back to launcher</a>
+  </header>
+
+  <div class="grid">
+    <div class="col">
+      <section class="card">
+        <h2>Activation hotkey</h2>
+        <button type="button" class="recorder" id="recorder">
+          <span class="combo" id="combo"></span>
+          <span class="rec-hint" id="rec-hint">Click, then press any key combination</span>
+        </button>
+        <div class="group">
+          <span class="label">Presets</span>
+          <div class="wrap" id="presets"></div>
+        </div>
+      </section>
+
+      <section class="card card-tight">
+        <h2 class="h2-gap">Behavior</h2>
+        <div id="behavior"></div>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="row-head">
+        <h2>What to index</h2>
+        <span class="watch" id="watch"><span class="dot"></span><span id="watch-text">Watching for changes</span></span>
+      </div>
+      <div class="group">
+        <span class="label">Included locations</span>
+        <div id="roots" class="stack"></div>
+        <button type="button" class="add" id="add-root">+ Add folder or drive</button>
+      </div>
+      <div class="group">
+        <span class="label">Always skip</span>
+        <div class="wrap" id="skips"></div>
+      </div>
+      <div class="toggles" id="index-opts"></div>
+      <div class="stats" id="stats"></div>
+    </section>
+
+    <section class="card">
+      <h2>Look and feel</h2>
+      <div class="group">
+        <span class="label">Theme</span>
+        <div class="seg" id="themes"></div>
+      </div>
+      <div class="group">
+        <span class="label">Accent</span>
+        <div class="accents" id="accents"></div>
+      </div>
+      <div class="group">
+        <span class="label">Density</span>
+        <div class="seg" id="densities"></div>
+      </div>
+      <div class="group">
+        <span class="label">Preview</span>
+        <div class="pv" id="pv">
+          <div class="pv-bar">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+            <span>report</span>
+          </div>
+          <div id="pv-rows"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+<template id="icon-folder"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"></path></svg></template>
+<script src="theme.js"></script>
+<script src="mock.js"></script>
+<script src="settings.js"></script>
+</body>
+</html>

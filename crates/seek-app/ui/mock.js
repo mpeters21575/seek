@@ -1,0 +1,91 @@
+// Bridge to the Rust backend. Outside the app (plain browser) it falls back to the
+// design's sample data so the UI can be previewed and checked against the design.
+(() => {
+  if (window.__TAURI__) {
+    window.Seek = { invoke: window.__TAURI__.core.invoke, listen: window.__TAURI__.event.listen, mock: false };
+    return;
+  }
+  document.documentElement.classList.add('preview-page');
+
+  const items = [
+    { name: 'Invoice-2026-11.pdf', dir: '~/Documents/Finance/2026', kind: 'file', ext: 'PDF', size: '214 KB', mod: 'Today, 09:12' },
+    { name: 'invoices', dir: '~/Documents/Finance', kind: 'folder', ext: '', size: '48 items', mod: 'Yesterday' },
+    { name: 'Inventory.xlsx', dir: '~/Work/Shop/stock', kind: 'file', ext: 'XLSX', size: '1.2 MB', mod: '3 Dec 2026' },
+    { name: 'invite-list.md', dir: '~/Notes/party', kind: 'file', ext: 'MD', size: '3 KB', mod: '28 Nov 2026' },
+    { name: 'Invoice template.docx', dir: '~/Templates', kind: 'file', ext: 'DOCX', size: '88 KB', mod: '12 Oct 2026' },
+    { name: 'InvoiceService.cs', dir: '~/RiderProjects/billing/src/Services', kind: 'file', ext: 'CS', size: '9 KB', mod: '2 Dec 2026' },
+    { name: 'Inventor Projects', dir: '~/Design', kind: 'folder', ext: '', size: '212 items', mod: '19 Nov 2026' },
+    { name: 'Invoices 2025', dir: '/Volumes/Archive/Finance', kind: 'folder', ext: '', size: '311 items', mod: '2 Jan 2026' },
+    { name: 'Spotlight notes.txt', dir: '~/Desktop', kind: 'file', ext: 'TXT', size: '1 KB', mod: 'Today, 05:20' },
+    { name: 'Terminal', dir: '/System/Applications/Utilities', kind: 'app', ext: 'APP', size: '—', mod: '—' },
+    { name: 'Downloads', dir: '~', kind: 'folder', ext: '', size: '1,204 items', mod: 'Today' },
+    { name: 'speaker-crossover.frd', dir: '~/Audio/measurements', kind: 'file', ext: 'FRD', size: '40 KB', mod: '30 Nov 2026' },
+    { name: 'Visual Studio Code', dir: '/Applications', kind: 'app', ext: 'APP', size: '—', mod: '—' },
+    { name: 'Invisible files guide.pdf', dir: '~/Documents/Manuals', kind: 'file', ext: 'PDF', size: '640 KB', mod: '4 Sep 2026' },
+  ].map((it) => ({ ...it, path: it.dir + '/' + it.name }));
+
+  const previews = {
+    'Invoice-2026-11.pdf': { type: 'text', text: 'INVOICE  2026-11\n\nBill to: Acme B.V.\nKeizersgracht 12, Amsterdam\n\nDescription                Qty     Amount\nSpeaker crossover design     1   € 1.250,00\nMeasurement session          2     € 480,00\n\nSubtotal                         € 1.730,00\nVAT 21%                            € 363,30\nTotal                            € 2.093,30\n\nPayment within 14 days.' },
+    'invite-list.md': { type: 'text', text: '# Party invite list\n\n- [x] Anna\n- [x] Bram\n- [ ] Chris\n- [ ] Dewi\n\nBring: snacks, speakers, cables' },
+    'InvoiceService.cs': { type: 'text', text: 'namespace Billing.Services;\n\npublic sealed class InvoiceService(IInvoiceRepository repo)\n{\n    public async Task<Invoice> CreateAsync(Order order)\n    {\n        var invoice = Invoice.From(order);\n        await repo.AddAsync(invoice);\n        return invoice;\n    }\n}' },
+    invoices: { type: 'folder', children: [['2024', 1], ['2025', 1], ['2026', 1], ['Invoice-2026-01.pdf', 0], ['Invoice-2026-02.pdf', 0], ['Invoice-2026-03.pdf', 0], ['Invoice-2026-04.pdf', 0], ['summary.xlsx', 0]].map(([name, folder]) => ({ name, folder: !!folder })) },
+  };
+
+  const state = {
+    settings: {
+      hotkey: ['Ctrl', 'Space'], theme: 'dark', accent: '#f2b35a', density: 'comfortable',
+      fuzzy: true, recency: true, preview: true, clear_on_close: false,
+      index: { roots: ['~', 'D:\\'], skip: ['node_modules', '.git', 'bin/obj', '~/AppData/Local/Temp', '*.tmp'], contents: true, hidden: false, external: true },
+    },
+    settingsFile: '~\\AppData\\Roaming\\Seek\\settings.toml',
+    status: { indexed: 412803, scanning: false, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~', 'D:\\'] },
+    platform: 'windows',
+  };
+  const listeners = {};
+  const emit = (ev, payload) => (listeners[ev] || []).forEach((cb) => cb({ payload }));
+
+  async function invoke(cmd, args = {}) {
+    switch (cmd) {
+      case 'search': {
+        const q = args.q.trim().toLowerCase();
+        const list = items.filter((it) => {
+          if (args.scope === 'recent' && !/Today|Yesterday/.test(it.mod)) return false;
+          if (args.scope !== 'all' && args.scope !== 'recent' && it.kind !== args.scope) return false;
+          return !q || it.name.toLowerCase().includes(q) || it.dir.toLowerCase().includes(q);
+        });
+        const hits = list.map((it) => {
+          const at = q ? it.name.toLowerCase().indexOf(q) : -1;
+          return { path: it.path, name: it.name, dir: it.dir, kind: it.kind, ext: it.ext, hl: at >= 0 ? [[at, at + q.length]] : [], content: false };
+        });
+        return { total: hits.length, hits, micros: 900 };
+      }
+      case 'details': {
+        const it = items.find((i) => i.path === args.path);
+        await new Promise((r) => setTimeout(r, 30));
+        return {
+          badge: it.kind === 'folder' ? '/' : it.ext || '·',
+          kind_label: { file: 'Document', folder: 'Folder', app: 'Application' }[it.kind],
+          size: it.size, modified: it.mod,
+          preview: state.settings.preview && previews[it.name] ? previews[it.name] : { type: 'none' },
+        };
+      }
+      case 'get_state': return structuredClone(state);
+      case 'set_settings': {
+        if (args.settings.hotkey.join('+') === 'Alt+Space') throw 'That combination is already used by another app — try another';
+        state.settings = structuredClone(args.settings);
+        emit('seek://settings', state.settings);
+        return structuredClone(state);
+      }
+      case 'pick_folder': return '~\\Music';
+      case 'copy_path': return null;
+      case 'open_settings': location.href = 'settings.html'; return null;
+      case 'close_settings': location.href = 'index.html'; return null;
+      default: return null;
+    }
+  }
+  async function listen(ev, cb) {
+    (listeners[ev] ||= []).push(cb);
+    return () => {};
+  }
+  window.Seek = { invoke, listen, mock: true };
+})();

@@ -1,0 +1,174 @@
+# Seek
+
+A keyboard launcher for Windows 11: find files, folders and apps as you type, with a live
+preview of the selected file. It is built in Rust from the design in `Spotlight launcher.html`
+(extracted to `design/`).
+
+Press **Ctrl + Space** anywhere and start typing.
+
+| Key | Action |
+|---|---|
+| ↑ / ↓, PgUp / PgDn | Move through results. The right pane previews the selection. |
+| ↵ | Open |
+| Ctrl + ↵ | Reveal in Explorer |
+| Alt + C | Copy path |
+| Tab / Shift + Tab | Next / previous scope (All · Files · Folders · Apps · Recent) |
+| Esc | Clear the query; press again to hide |
+| Ctrl + , | Settings |
+
+The preview pane shows images, the first lines of text and code files, the text of
+PDF, DOCX, PPTX and XLSX files, and a folder's contents. Anything else gets the design's badge.
+
+## Install on Windows
+
+### Installer (recommended)
+
+Download `Seek_0.1.0_x64-setup.exe` (from the GitHub release, or `dist/` after a build) and run it.
+
+- It installs for your user only, with no admin rights, to `%LOCALAPPDATA%\Seek`.
+- It adds a Start-menu entry and starts Seek at login, hidden in the tray, so
+  **Ctrl + Space** works right away. To turn auto-start off, use
+  *Task Manager → Startup apps*.
+- WebView2 is part of Windows 11. On older systems the installer downloads it silently.
+- Uninstall from *Settings → Apps*. Tick *Delete the application data* to also remove
+  settings, history and the index caches.
+
+The installer is unsigned, so SmartScreen warns on first run: choose
+*More info → Run anyway*.
+
+### Portable
+
+Unzip `Seek-windows-x64.zip` anywhere, keep `Seek.exe` and `WebView2Loader.dll` together,
+and run `Seek.exe`. For auto-start, put a shortcut with the argument `--hidden` in
+`shell:startup`.
+
+### Build the installer from macOS
+
+```bash
+brew install rustup mingw-w64 nsis
+rustup target add x86_64-pc-windows-gnu
+cargo install tauri-cli --version "^2"
+./scripts/build-windows.sh      # → dist/Seek_0.1.0_x64-setup.exe + dist/Seek-windows-x64.zip
+```
+
+The script sets a UTF-8 locale: Homebrew's `makensis` crashes (`std::bad_alloc`) without one.
+
+### Build on Windows (MSVC)
+
+```powershell
+winget install Rustlang.Rustup
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
+cargo install tauri-cli --version "^2"
+cd crates\seek-app
+cargo tauri build          # → target\release\bundle\nsis\Seek_0.1.0_x64-setup.exe
+```
+
+The MSVC build links the WebView2 loader statically, so it needs no DLL.
+
+For development: `cargo run -p seek`. To check the code: `cargo test --workspace`. For the
+benchmark: `cargo run --release -p seek-core --example bench -- C:\Users\you`.
+
+## Why it is fast
+
+Search is a scan over a compact in-memory index. Each step is cheaper than the next,
+so most entries are rejected almost for free.
+
+1. **Compact index layout.** Each entry is 24 bytes of metadata plus an 8-byte
+   *character mask* plus its name, in three contiguous arrays. Paths are never stored:
+   each entry keeps its parent's id, and the ~100 visible paths are rebuilt on demand.
+   One million files take about 60 MB plus a lookup map.
+2. **Bitmask prefilter.** The mask records which of a–z, 0–9, `.`, `_` and `-` occur in a
+   name. One `AND` rejects any name that lacks a letter of the query, before any string
+   comparison.
+3. **Parallel and cancellable.** The index is split into 16k-entry chunks across all cores
+   with [nucleo](https://github.com/helix-editor/nucleo), the fuzzy matcher from the Helix
+   editor. Every keystroke cancels the search still running for the previous one, so
+   results never queue up behind stale queries.
+4. **Incremental refinement.** Going from `inv` to `invo` only re-checks what `inv`
+   matched, which is a strict superset.
+5. **Instant start.** The index is saved as raw arrays. On launch it loads in about 15 ms
+   for 1M entries, then a fresh scan runs in the background and is swapped in atomically.
+6. **Fast scanning on Windows.** `FindFirstFileExW` with `FindExInfoBasic` and
+   `FIND_FIRST_EX_LARGE_FETCH` returns names, attributes and modified dates in bulk,
+   without a `stat` per file. Every folder is listed on its own worker thread.
+7. **Live updates.** The `ReadDirectoryChangesW` watcher (via `notify`) applies creates,
+   deletes and renames within about 250 ms. It re-checks each path against the disk, so
+   missed or duplicated events can't corrupt the index.
+8. **The UI stays out of the way.** The window stays alive while hidden, so summoning it is
+   just a show and focus. Results are capped at 100 rows. Previews load once arrow-key
+   repeats settle (45 ms) and are cached.
+
+Measured on the development Mac (Apple M5, 10 cores) over a real home folder of **1.14 million**
+entries (`examples/bench.rs`):
+
+| | |
+|---|---|
+| Per keystroke while typing (`i`→`invoice`, `r`→`readme`…) | 0.4 – 6.5 ms |
+| Worst case, any query from scratch | ≤ 12 ms |
+| Load the index cache | 13 ms |
+| Full rescan (warm OS cache, in the app) | 5.2 s |
+
+### Accuracy and ranking
+
+- **Fuzzy matching** (`invc` finds `Invoice`), with bonuses for word starts, prefixes and
+  exact names. Switch to plain substring matching in Settings.
+- **Multi-word queries.** `finance inv` matches `inv` in the name and `finance` in any
+  parent folder.
+- **Path queries.** `docs/rep` finds names matching `rep` inside folders whose path
+  contains `docs`.
+- **Ranking.**
+  - *Rank by recent use*: frecency with a 14-day half-life, so things you open often rise.
+  - Recently modified files get a small boost.
+  - Deeply nested and hidden files rank lower.
+  - Apps get a boost.
+- **Apps.**
+  - Start-menu shortcuts (all users and the current user) are found instantly.
+  - Microsoft Store apps come from `Get-StartApps` in the background and launch through
+    `shell:AppsFolder`.
+- **Search inside documents.**
+  - An inverted word index over PDF, DOCX, PPTX, XLSX, ODT, Markdown, text and about
+    80 code formats.
+  - camelCase is split: `InvoiceService` matches "service".
+  - Extraction results are cached by modified time, so only changed files are re-read.
+  - Malformed PDFs are skipped.
+
+## Where things live
+
+| | |
+|---|---|
+| Settings (saved instantly) | `%APPDATA%\Seek\settings.toml` |
+| Open history | `%APPDATA%\Seek\history.json` |
+| Index caches | `%LOCALAPPDATA%\Seek\index.bin`, `content.bin` |
+
+Settings mirrors the design:
+- **Hotkey:** recorder, presets, and **double-tap Ctrl** through a low-level keyboard hook.
+- **Behaviour:** fuzzy matching, rank by recent use, preview pane, clear on close.
+- **Index:** folders to index, skip list, hidden files, other drives, document contents.
+- **Look:** theme dark / light / system, five accent colours, three densities.
+
+Skip-list entries:
+- `node_modules` skips any file or folder with that name.
+- `bin/obj` skips either name.
+- `~/AppData/Local/Temp` skips that one folder.
+- `*.tmp` is a wildcard on names.
+
+## Layout
+
+```
+crates/seek-core   engine: index, search, walker, watcher, content index, apps, preview (31 tests)
+crates/seek-app    Tauri 2 shell: windows, global hotkey, tray, IPC; ui/ is plain HTML/CSS/JS
+design/            the original design, extracted from the bundle
+```
+
+Plain HTML in WebView2 (preinstalled on Windows 11) reproduces the design exactly, using the
+bundled Inter, JetBrains Mono and Space Grotesk fonts. All indexing and matching is in Rust;
+the webview only renders at most 100 rows. Opening `crates/seek-app/ui/index.html` in a
+browser shows the UI with the design's sample data.
+
+## Known limits
+
+- **Reading the NTFS Master File Table** (how *Everything* indexes a drive in about a second)
+  needs administrator rights, so Seek uses the directory walker. A small elevated helper
+  service would be the next step if first-run time on big drives matters.
+- **Network drives** are indexed when connected, but some network shares don't send
+  change notifications. Those refresh on the next rescan (tray → *Re-index now*).

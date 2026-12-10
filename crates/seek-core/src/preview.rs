@@ -1,0 +1,200 @@
+//! What the right-hand pane shows for the selected result.
+//!
+//! Loaded on demand for one item at a time, so it costs nothing while typing.
+
+use crate::content;
+use crate::types::Kind;
+use base64::Engine as _;
+use serde::Serialize;
+use std::io::Read;
+use std::path::Path;
+
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Preview {
+    None,
+    Image { src: String },
+    Text { text: String },
+    Folder { children: Vec<Child> },
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Child {
+    pub name: String,
+    pub folder: bool,
+}
+
+#[derive(Serialize, Debug)]
+pub struct Details {
+    pub badge: String,
+    pub kind_label: String,
+    pub size: String,
+    pub modified: String,
+    pub preview: Preview,
+}
+
+const MAX_IMAGE: u64 = 8 * 1024 * 1024;
+const TEXT_BYTES: usize = 12 * 1024;
+const TEXT_LINES: usize = 60;
+const FOLDER_CHILDREN: usize = 14;
+
+pub fn ext_upper(name: &str) -> String {
+    match name.rfind('.') {
+        Some(i) if i > 0 && i + 1 < name.len() => name[i + 1..].to_uppercase(),
+        _ => String::new(),
+    }
+}
+
+fn image_mime(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" | "jfif" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        _ => return None,
+    })
+}
+
+pub fn details(path: &str, kind: Kind, with_preview: bool) -> Details {
+    let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if kind == Kind::App {
+        return Details { badge: "APP".into(), kind_label: kind.label().into(), size: "—".into(), modified: "—".into(), preview: Preview::None };
+    }
+    let md = std::fs::metadata(path).ok();
+    let modified = md.as_ref().map(|m| crate::format::modified(crate::types::system_time_to_unix(m.modified()))).unwrap_or_else(|| "—".into());
+    if kind == Kind::Folder || md.as_ref().is_some_and(|m| m.is_dir()) {
+        let mut children = Vec::new();
+        let mut n = 0usize;
+        if let Ok(rd) = std::fs::read_dir(path) {
+            for e in rd.flatten() {
+                n += 1;
+                if with_preview && children.len() < 400 {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if !name.starts_with('.') {
+                        children.push(Child { folder: e.file_type().map(|t| t.is_dir()).unwrap_or(false), name });
+                    }
+                }
+            }
+        }
+        children.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        children.truncate(FOLDER_CHILDREN);
+        let preview = if with_preview && !children.is_empty() { Preview::Folder { children } } else { Preview::None };
+        return Details { badge: "/".into(), kind_label: Kind::Folder.label().into(), size: crate::format::items(n), modified, preview };
+    }
+    let ext = ext_upper(&name);
+    let len = md.as_ref().map(|m| m.len()).unwrap_or(0);
+    Details {
+        badge: if ext.is_empty() { "·".into() } else { ext.clone() },
+        kind_label: kind.label().into(),
+        size: if md.is_some() { crate::format::size(len) } else { "—".into() },
+        modified,
+        preview: if with_preview && md.is_some() { file_preview(path, &ext.to_lowercase(), len) } else { Preview::None },
+    }
+}
+
+fn file_preview(path: &str, ext: &str, len: u64) -> Preview {
+    if let Some(mime) = image_mime(ext) {
+        if len == 0 || len > MAX_IMAGE {
+            return Preview::None;
+        }
+        return match std::fs::read(path) {
+            Ok(bytes) => Preview::Image { src: format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)) },
+            Err(_) => Preview::None,
+        };
+    }
+    if matches!(ext, "pdf" | "docx" | "pptx" | "xlsx" | "odt") {
+        if len > 40 * 1024 * 1024 {
+            return Preview::None;
+        }
+        return match content::extract(Path::new(path), ext) {
+            Some(text) => text_preview(&collapse_blank_lines(&text)),
+            None => Preview::None,
+        };
+    }
+    let Ok(f) = std::fs::File::open(path) else { return Preview::None };
+    let mut buf = Vec::with_capacity(TEXT_BYTES);
+    if f.take(TEXT_BYTES as u64).read_to_end(&mut buf).is_err() {
+        return Preview::None;
+    }
+    match content::decode_text(&buf, true) {
+        Some(text) => text_preview(&text),
+        None => Preview::None,
+    }
+}
+
+fn collapse_blank_lines(s: &str) -> String {
+    let mut out = String::with_capacity(s.len().min(TEXT_BYTES));
+    let mut blank = 0;
+    for line in s.lines() {
+        let l = line.trim_end();
+        if l.trim().is_empty() {
+            blank += 1;
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        out.push_str(l);
+        out.push('\n');
+        if out.len() > TEXT_BYTES {
+            break;
+        }
+    }
+    out
+}
+
+fn text_preview(text: &str) -> Preview {
+    let mut out = String::new();
+    for line in text.lines().take(TEXT_LINES) {
+        let line: String = line.chars().take(200).collect::<String>().replace('\t', "    ");
+        out.push_str(&line);
+        out.push('\n');
+    }
+    let out = out.trim_end().to_string();
+    if out.trim().is_empty() { Preview::None } else { Preview::Text { text: out } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previews() {
+        let d = tempfile::tempdir().unwrap();
+        let t = d.path().join("notes.md");
+        std::fs::write(&t, "# Title\n\nhello\tworld\n").unwrap();
+        let det = details(t.to_str().unwrap(), Kind::File, true);
+        assert_eq!(det.badge, "MD");
+        assert_eq!(det.size, "21 bytes");
+        assert_eq!(det.preview, Preview::Text { text: "# Title\n\nhello    world".into() });
+
+        let bin = d.path().join("blob.bin");
+        std::fs::write(&bin, [0u8, 1, 2, 0, 0, 0]).unwrap();
+        assert_eq!(details(bin.to_str().unwrap(), Kind::File, true).preview, Preview::None);
+
+        let img = d.path().join("a.png");
+        std::fs::write(&img, [0x89, b'P', b'N', b'G']).unwrap();
+        assert!(matches!(details(img.to_str().unwrap(), Kind::File, true).preview, Preview::Image { .. }));
+
+        std::fs::create_dir(d.path().join("sub")).unwrap();
+        let fd = details(d.path().to_str().unwrap(), Kind::Folder, true);
+        assert_eq!(fd.badge, "/");
+        assert_eq!(fd.size, "4 items");
+        match fd.preview {
+            Preview::Folder { children } => assert_eq!(children[0], Child { name: "sub".into(), folder: true }),
+            p => panic!("{p:?}"),
+        }
+    }
+
+    #[test]
+    fn ext() {
+        assert_eq!(ext_upper("a.tar.gz"), "GZ");
+        assert_eq!(ext_upper(".bashrc"), "");
+        assert_eq!(ext_upper("README"), "");
+    }
+}

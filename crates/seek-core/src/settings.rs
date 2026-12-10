@@ -1,0 +1,239 @@
+//! `settings.toml` – saved instantly on every change from the Settings window.
+
+use serde::{Deserialize, Serialize};
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+
+pub const ACCENTS: [(&str, &str); 5] = [
+    ("Amber", "#f2b35a"),
+    ("Sky", "#8fc3ff"),
+    ("Mint", "#7fd6a8"),
+    ("Rose", "#f29bb3"),
+    ("Lilac", "#b9a2f5"),
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    /// e.g. `["Ctrl", "Space"]`; `["Ctrl", "Ctrl"]` means double-tap Ctrl.
+    pub hotkey: Vec<String>,
+    /// `dark` | `light` | `system`
+    pub theme: String,
+    pub accent: String,
+    /// `compact` | `comfortable` | `roomy`
+    pub density: String,
+    pub fuzzy: bool,
+    pub recency: bool,
+    pub preview: bool,
+    pub clear_on_close: bool,
+    pub index: IndexSettings,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct IndexSettings {
+    /// Folders to index. `~` is your home folder.
+    pub roots: Vec<String>,
+    /// Folder or file names (`node_modules`), alternatives (`bin/obj`),
+    /// paths (`~/AppData/Local/Temp`) and wildcards (`*.tmp`).
+    pub skip: Vec<String>,
+    /// Search inside documents (PDF, DOCX, MD, code).
+    pub contents: bool,
+    /// Dotfiles and hidden/system folders.
+    pub hidden: bool,
+    /// Every drive other than the system drive, plus removable and network drives.
+    pub external: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            hotkey: vec!["Ctrl".into(), "Space".into()],
+            theme: "dark".into(),
+            accent: "#f2b35a".into(),
+            density: "comfortable".into(),
+            fuzzy: true,
+            recency: true,
+            preview: true,
+            clear_on_close: false,
+            index: IndexSettings::default(),
+        }
+    }
+}
+
+impl Default for IndexSettings {
+    fn default() -> Self {
+        let temp = if cfg!(windows) { "~/AppData/Local/Temp" } else if cfg!(target_os = "macos") { "~/Library/Caches" } else { "~/.cache" };
+        IndexSettings {
+            roots: vec!["~".into()],
+            skip: vec!["node_modules".into(), ".git".into(), "bin/obj".into(), temp.into(), "*.tmp".into()],
+            contents: true,
+            hidden: false,
+            external: true,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(path: &Path) -> Settings {
+        let mut s = match std::fs::read_to_string(path) {
+            Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
+                log::warn!("settings.toml is invalid ({e}); using defaults");
+                Settings::default()
+            }),
+            Err(_) => Settings::default(),
+        };
+        s.sanitize();
+        s
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path)
+    }
+
+    pub fn sanitize(&mut self) {
+        if !matches!(self.theme.as_str(), "dark" | "light" | "system") {
+            self.theme = "dark".into();
+        }
+        if !matches!(self.density.as_str(), "compact" | "comfortable" | "roomy") {
+            self.density = "comfortable".into();
+        }
+        let hex = self.accent.trim_start_matches('#');
+        if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            self.accent = "#f2b35a".into();
+        }
+        if self.hotkey.is_empty() {
+            self.hotkey = Settings::default().hotkey;
+        }
+    }
+
+    /// Changes when anything that affects *what* is indexed changes.
+    pub fn index_fingerprint(&self) -> u64 {
+        let mut h = rustc_hash::FxHasher::default();
+        self.index.roots.hash(&mut h);
+        self.index.skip.hash(&mut h);
+        self.index.hidden.hash(&mut h);
+        self.index.external.hash(&mut h);
+        crate::persist::FORMAT_VERSION.hash(&mut h);
+        h.finish()
+    }
+}
+
+/// Where Seek keeps its files.
+#[derive(Clone, Debug)]
+pub struct Paths {
+    pub settings_file: PathBuf,
+    pub history_file: PathBuf,
+    pub index_cache: PathBuf,
+    pub content_cache: PathBuf,
+}
+
+impl Paths {
+    /// Windows: `%APPDATA%\Seek\settings.toml`, cache in `%LOCALAPPDATA%\Seek`.
+    /// macOS/Linux: `~/.config/seek/settings.toml`, cache in the OS cache folder.
+    pub fn detect() -> Paths {
+        let config = if cfg!(windows) {
+            dirs::config_dir().unwrap_or_else(home).join("Seek")
+        } else {
+            home().join(".config").join("seek")
+        };
+        let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("Seek");
+        Paths::in_dirs(&config, &cache)
+    }
+
+    pub fn in_dirs(config: &Path, cache: &Path) -> Paths {
+        Paths {
+            settings_file: config.join("settings.toml"),
+            history_file: config.join("history.json"),
+            index_cache: cache.join("index.bin"),
+            content_cache: cache.join("content.bin"),
+        }
+    }
+}
+
+pub fn home() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// `~` and `~/x` → absolute path, using the OS separator.
+pub fn expand(p: &str) -> PathBuf {
+    let p = p.trim();
+    let rest = if p == "~" {
+        Some("")
+    } else {
+        p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\"))
+    };
+    let path = match rest {
+        Some(r) => home().join(r),
+        None => PathBuf::from(p),
+    };
+    normalize(&path)
+}
+
+/// Use the platform separator and drop trailing separators (except on a root like `C:\`).
+pub fn normalize(p: &Path) -> PathBuf {
+    let mut s = p.to_string_lossy().into_owned();
+    if cfg!(windows) {
+        s = s.replace('/', "\\");
+    }
+    let sep = std::path::MAIN_SEPARATOR;
+    while s.len() > 1 && s.ends_with(sep) && !s.ends_with(&format!(":{sep}")) {
+        s.pop();
+    }
+    PathBuf::from(s)
+}
+
+/// Absolute path → `~\Documents\x` style for display.
+pub fn display_path(p: &str) -> String {
+    let h = home();
+    let h = h.to_string_lossy();
+    if !h.is_empty() && starts_with_path(p, &h) {
+        let rest = &p[h.len()..];
+        return format!("~{rest}");
+    }
+    p.to_string()
+}
+
+/// Case-insensitive on Windows and macOS, exact on Linux; respects separator boundaries.
+pub fn starts_with_path(path: &str, prefix: &str) -> bool {
+    if path.len() < prefix.len() || !path.is_char_boundary(prefix.len()) {
+        return false;
+    }
+    let (head, tail) = path.split_at(prefix.len());
+    let eq = if cfg!(target_os = "linux") { head == prefix } else { head.eq_ignore_ascii_case(prefix) || head.to_lowercase() == prefix.to_lowercase() };
+    eq && (tail.is_empty() || tail.starts_with(['/', '\\']) || prefix.ends_with(['/', '\\']))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_toml() {
+        let s = Settings::default();
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(s, back);
+    }
+
+    #[test]
+    fn partial_file_fills_defaults() {
+        let s: Settings = toml::from_str("theme = \"light\"\n[index]\nhidden = true\n").unwrap();
+        assert_eq!(s.theme, "light");
+        assert!(s.index.hidden);
+        assert_eq!(s.index.roots, vec!["~".to_string()]);
+    }
+
+    #[test]
+    fn path_prefix_respects_boundaries() {
+        assert!(starts_with_path("/a/bc/d", "/a/bc"));
+        assert!(!starts_with_path("/a/bcd", "/a/bc"));
+        assert!(starts_with_path("/a", "/"));
+    }
+}
