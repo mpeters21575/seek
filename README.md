@@ -322,7 +322,8 @@ All indexing, matching and file parsing is Rust. The window is a WebView2 page
 | F2 | Rename |
 | Del | Move to the Recycle Bin (after moving with ↑/↓; while typing, Del edits the text). Asks first. |
 | Shift + F10, Menu key, right-click | All actions for the selected result |
-| Space | **Quick Look**: opens the selected result full-size, the first one included, no arrow keys needed. ↑/↓ moves to the next file, PgUp/PgDn scrolls, Space or Esc closes. Typing a letter goes back to the search; if Quick Look was opened while typing, the space is kept, so `finance inv` still types normally. Shift + Space always types a space. |
+| Space | **Quick Look**: opens the selected result full-size, after moving to it with ↑/↓ or a click. While you type in the search box, Space is just a space, so `finance inv` types normally. In Quick Look ↑/↓ moves to the next file, PgUp/PgDn scrolls, Space or Esc closes, and typing a letter goes back to the search. |
+| Drag the panel's edge | Resize the launcher; it keeps that size. Double-click the edge for the default size. |
 | Ctrl + G | Group results: None · Folder · Type · Size (also the switch at the right of the scope row) |
 | Tab / Shift + Tab | Next / previous scope (All · Files · Folders · Apps · Recent) |
 | Esc | Clear the query; press again to hide |

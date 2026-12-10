@@ -35,6 +35,39 @@
     ['hidden', 'Include hidden files', 'Dotfiles and system folders'],
     ['external', 'External and network drives', 'Indexed when connected'],
   ];
+  // Hover text for the info icon after each setting: what it does, in plain words.
+  const TIPS = {
+    hotkey: 'The keys you press to open Seek from anywhere. Click the box, then press the keys you want to use.',
+    presets: 'Ready-made key combinations. Click one to use it. "Double-tap Ctrl" means pressing Ctrl twice quickly.',
+    fuzzy: 'Finds what you mean even if you skip letters or make a small typo. For example, "invc" still finds "Invoice".',
+    recency: 'Files and apps you open often move up the list, so the things you use most are quickest to reach.',
+    preview: 'Shows a panel next to the results with details about the selected item, such as its size, date and a small preview.',
+    clear_on_close: 'Every time you open Seek, the search box starts empty. Turn it off to see your last search again.',
+    autostart: 'Seek starts by itself when you turn on your computer, so the hotkey works right away.',
+    check_updates: 'Seek checks now and then whether a newer version exists and offers it in the launcher. Nothing changes until you click to install.',
+    roots: 'The folders and drives Seek looks through. Only things stored here show up in your searches.',
+    skip: 'Folders, names or file types Seek leaves out of its search. Type one and press Enter to add it, for example *.tmp.',
+    index_dir: 'Where Seek keeps its own list of your files. Change it to keep that list on another drive. Your own files are not moved.',
+    contents: 'Also searches the words inside your documents, not only their names. This takes a little more time and memory.',
+    hidden: 'Also finds files and folders that are normally hidden, such as system files and app settings.',
+    external: 'Also searches USB sticks, external disks and network drives while they are connected.',
+    theme: 'Light or dark colours for the search window. "Follow system" matches the setting of your computer.',
+    accent: 'The highlight colour for the selected result and buttons. The last circle lets you pick any colour.',
+    density: 'How much space each result gets. Compact fits more on screen, Roomy is easier to read.',
+    branding: 'Show your own logo and company name at the top of the search window. The logo is also used as the tray icon.',
+    sample: 'A small example of how the search window looks with your choices. It is not a setting itself.',
+  };
+  const INFO_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5"></path><circle cx="12" cy="7.6" r=".6" fill="currentColor"></circle></svg>';
+  function info(id) {
+    const i = el('span', 'info');
+    i.tabIndex = 0;
+    i.dataset.tip = TIPS[id];
+    i.setAttribute('role', 'img');
+    i.setAttribute('aria-label', TIPS[id]);
+    i.innerHTML = INFO_SVG;
+    return i;
+  }
+
   const THEMES = [['dark', 'Dark'], ['light', 'Light'], ['system', 'Follow system']];
   const DENSITIES = [['compact', 'Compact', 26], ['comfortable', 'Comfortable', 34], ['roomy', 'Roomy', 44]];
 
@@ -83,7 +116,9 @@
     b.dataset.id = id;
     b.setAttribute('aria-checked', String(on));
     const t = el('span', 'switch-text');
-    t.append(el('span', 'switch-label', label), el('span', 'switch-sub', sub));
+    const l = el('span', 'switch-label', label);
+    if (TIPS[id]) l.appendChild(info(id));
+    t.append(l, el('span', 'switch-sub', sub));
     const track = el('span', 'track');
     track.appendChild(el('span', 'knob'));
     b.append(t, track);
@@ -191,7 +226,7 @@
     );
     renderBranding();
     renderIndexPath();
-    const light = s.theme === 'light' || (s.theme === 'system' && matchMedia('(prefers-color-scheme: light)').matches);
+    const light = SeekTheme.isLight(s.theme);
     $('pv').classList.toggle('light', light);
     const rowH = DENSITIES.find((d) => d[0] === s.density)[2];
     $('pv-rows').replaceChildren(
@@ -318,6 +353,16 @@
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
     if (st && st.settings.theme === 'system') render();
   });
+  listen('seek://system-theme', (e) => {
+    SeekTheme.system = e.payload;
+    if (st) render();
+  });
+  if (window.__TAURI__) {
+    invoke('system_theme').then((t) => {
+      SeekTheme.system = t;
+      if (st) render();
+    });
+  }
 
   // Start at login lives in the OS start-up list, not in settings.toml.
   async function flipAutostart() {
@@ -462,6 +507,49 @@
     st.status = e.payload;
     renderStatus();
   });
+
+  // Info icons next to the fixed labels; the switches add their own in toggle().
+  for (const l of document.querySelectorAll('[data-info]')) l.appendChild(info(l.dataset.info));
+
+  // One shared tooltip, placed by script: the cards scroll and would clip a CSS-only one.
+  const tip = $('tip');
+  function showTip(icon) {
+    tip.textContent = icon.dataset.tip;
+    tip.hidden = false;
+    const r = icon.getBoundingClientRect();
+    const t = tip.getBoundingClientRect();
+    const left = Math.min(Math.max(8, r.left + r.width / 2 - t.width / 2), innerWidth - t.width - 8);
+    const below = r.bottom + 8;
+    const top = below + t.height > innerHeight - 8 ? r.top - t.height - 8 : below;
+    tip.style.left = left + 'px';
+    tip.style.top = Math.max(8, top) + 'px';
+  }
+  const hideTip = () => (tip.hidden = true);
+  document.addEventListener('mouseover', (e) => {
+    const i = e.target.closest('.info');
+    if (i) showTip(i);
+  });
+  document.addEventListener('mouseout', (e) => {
+    const i = e.target.closest('.info');
+    if (i && !i.contains(e.relatedTarget)) hideTip();
+  });
+  document.addEventListener('focusin', (e) => {
+    if (e.target.classList.contains('info')) showTip(e.target);
+  });
+  document.addEventListener('focusout', (e) => {
+    if (e.target.classList.contains('info')) hideTip();
+  });
+  document.addEventListener('scroll', hideTip, true);
+  // A click on the icon only explains: it must not flip the switch or focus the field.
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (!e.target.closest('.info')) return;
+      e.preventDefault();
+      e.stopPropagation();
+    },
+    true,
+  );
 
   invoke('get_state').then((s) => {
     st = s;

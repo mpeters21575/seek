@@ -18,9 +18,6 @@
   let heads = []; // group headers: { at, label, n }
   let navMode = false; // moved through results with the keyboard: Del moves to the bin
   let qlOpen = false;
-  // Quick Look was opened by Space while typing: typing a letter closes it again and the
-  // space goes into the query, so multi-word queries ("finance inv") still type normally.
-  let qlFromTyping = false;
   let qlSeq = 0;
   let qlTimer = 0;
   let qlPath = null; // file currently shown in Quick Look
@@ -455,9 +452,8 @@
   const qlBody = $('ql-body');
   const qlNote = $('ql-note');
 
-  function openQuickLook(fromTyping = false) {
+  function openQuickLook() {
     if (!hits[sel]) return;
-    qlFromTyping = fromTyping;
     qlOpen = true;
     ql.hidden = false;
     loadQuickLook();
@@ -467,7 +463,6 @@
     if (!qlOpen) return;
     clearTimeout(qlTimer);
     qlOpen = false;
-    qlFromTyping = false;
     qlPath = null;
     qlSeq++;
     ql.hidden = true;
@@ -953,12 +948,8 @@
         if (e.shiftKey) break;
         e.preventDefault(); closeQuickLook(); return true;
       case 'Escape': e.preventDefault(); closeQuickLook(); return true;
-      case 'ArrowDown': e.preventDefault(); qlFromTyping = false; navMode = true; select(sel + 1); return true;
-      case 'ArrowUp': e.preventDefault(); qlFromTyping = false; navMode = true; select(sel - 1); return true;
-      case 'Backspace':
-        // Space then Backspace: the space was never typed, just close Quick Look.
-        if (qlFromTyping) { e.preventDefault(); closeQuickLook(); return true; }
-        break;
+      case 'ArrowDown': e.preventDefault(); navMode = true; select(sel + 1); return true;
+      case 'ArrowUp': e.preventDefault(); navMode = true; select(sel - 1); return true;
       case 'PageDown': e.preventDefault(); qlBody.scrollBy({ top: qlBody.clientHeight * 0.85 }); return true;
       case 'PageUp': e.preventDefault(); qlBody.scrollBy({ top: -qlBody.clientHeight * 0.85 }); return true;
       case 'Home': e.preventDefault(); qlBody.scrollTop = 0; return true;
@@ -967,11 +958,8 @@
     }
     // Typing goes back to the search box.
     if (plain && e.key.length === 1) {
-      const typing = qlFromTyping;
       closeQuickLook();
       navMode = false;
-      // The Space that opened Quick Look was a space in the query after all.
-      if (typing) input.setRangeText(' ', input.selectionStart, input.selectionEnd, 'end');
     }
     return false;
   }
@@ -996,10 +984,11 @@
       recycleSel();
       return;
     }
-    // Space: Quick Look on the selected result, the first one included. Shift + Space types a space.
-    if (e.key === ' ' && hits.length && input.value.trim() && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    // Space: Quick Look, but only after moving into the results (arrow keys or a click).
+    // While typing in the search box a space is just a space.
+    if (e.key === ' ' && navMode && hits.length && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
-      openQuickLook(!navMode);
+      openQuickLook();
       return;
     }
     switch (e.key) {
@@ -1117,6 +1106,17 @@
     detailCache.clear();
     run();
   });
+  // "Follow system": the OS theme comes from the app, not from prefers-color-scheme.
+  listen('seek://system-theme', (e) => {
+    SeekTheme.system = e.payload;
+    SeekTheme.apply(settings);
+  });
+  if (!mock) {
+    invoke('system_theme').then((t) => {
+      SeekTheme.system = t;
+      SeekTheme.apply(settings);
+    });
+  }
   listen('seek://status', (e) => {
     const was = status;
     status = e.payload;
@@ -1168,6 +1168,84 @@
     showUpdate(e.payload >= 100 ? 'Restarting…' : `Downloading ${e.payload}%`, 'busy');
   });
   listen('seek://update-error', (e) => updateFailed(e.payload));
+
+  // ── resize ────────────────────────────────────────────────────
+  // The grips change the panel's width and the results' height; the transparent window
+  // around it follows (same margins as the default 1020 × 800 window around 862 × 404).
+  const panel = $('panel');
+  const SIZE_KEY = 'seek.launcherSize';
+  const DEF = { w: 862, h: 404 };
+  const MIN = { w: 640, h: 224 };
+  const MARGIN = { w: 1020 - DEF.w, h: 800 - DEF.h };
+  let size = { ...DEF };
+
+  function clampSize(s) {
+    // Room for the panel's top offset (9% of the screen) and some air below it.
+    const maxW = Math.max(MIN.w, screen.availWidth - MARGIN.w);
+    const maxH = Math.max(MIN.h, screen.availHeight * 0.91 - MARGIN.h);
+    return {
+      w: Math.round(Math.min(maxW, Math.max(MIN.w, s.w))),
+      h: Math.round(Math.min(maxH, Math.max(MIN.h, s.h))),
+    };
+  }
+  function applySize(s, sendToWindow) {
+    size = clampSize(s);
+    panel.style.setProperty('--panel-w', size.w + 'px');
+    panel.querySelector('.body').style.setProperty('--body-h', size.h + 'px');
+    if (sendToWindow && !mock) {
+      invoke('resize_launcher', { width: size.w + MARGIN.w, height: size.h + MARGIN.h }).catch(() => {});
+    }
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(SIZE_KEY) || 'null');
+    if (saved && Number.isFinite(saved.w) && Number.isFinite(saved.h)) applySize(saved, true);
+  } catch {
+    /* no or unreadable saved size: keep the default */
+  }
+
+  let drag = null;
+  let dragFrame = 0;
+  for (const g of panel.querySelectorAll('.grip')) {
+    g.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      g.setPointerCapture(e.pointerId);
+      drag = { dir: g.dataset.dir, x: e.screenX, y: e.screenY, start: { ...size } };
+      document.documentElement.classList.add('resizing');
+    });
+    g.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const dx = e.screenX - drag.x;
+      const dy = e.screenY - drag.y;
+      const d = drag.dir;
+      // The panel stays centred, so a side moves half as far as the width changes.
+      let w = drag.start.w;
+      if (d.includes('r')) w += 2 * dx;
+      if (d.includes('l')) w -= 2 * dx;
+      const h = d.includes('b') ? drag.start.h + dy : drag.start.h;
+      const next = { w, h };
+      if (!dragFrame) {
+        dragFrame = requestAnimationFrame(() => {
+          dragFrame = 0;
+          if (drag) applySize(drag.next, true);
+        });
+      }
+      drag.next = next;
+    });
+    const end = () => {
+      if (!drag) return;
+      if (drag.next) applySize(drag.next, true);
+      drag = null;
+      document.documentElement.classList.remove('resizing');
+      localStorage.setItem(SIZE_KEY, JSON.stringify(size));
+    };
+    g.addEventListener('pointerup', end);
+    g.addEventListener('pointercancel', end);
+    g.addEventListener('dblclick', () => {
+      applySize(DEF, true);
+      localStorage.removeItem(SIZE_KEY);
+    });
+  }
 
   // ── start ─────────────────────────────────────────────────────
   renderScopes();
