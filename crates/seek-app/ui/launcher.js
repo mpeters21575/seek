@@ -574,9 +574,13 @@
     }
   }
 
+  // Macro-enabled, template and slideshow variants are laid out like their base format.
+  const OFFICE_FAMILY = { docm: 'docx', dotx: 'docx', dotm: 'docx', xlsm: 'xlsx', xltx: 'xlsx', xltm: 'xlsx', pptm: 'pptx', ppsx: 'pptx', ppsm: 'pptx', potx: 'pptx', potm: 'pptx' };
+
   // Word / Excel / PowerPoint, from structured blocks. Only text nodes: nothing in a
   // document can add markup to the launcher.
   function docView(blocks, ext) {
+    ext = OFFICE_FAMILY[ext] || ext;
     const page = document.createElement('div');
     page.className = 'ql-doc ' + (ext === 'xlsx' ? 'sheet' : ext === 'pptx' ? 'deck' : 'page');
     let box = page; // PowerPoint: blocks of a slide go into that slide's card
