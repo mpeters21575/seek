@@ -210,6 +210,25 @@ async fn open_item(app: AppHandle, state: State<'_, AppState>, path: String, nam
 }
 
 #[tauri::command]
+async fn open_with(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.open_with(&path)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+}
+
+/// Returns the new path.
+#[tauri::command]
+async fn rename_item(state: State<'_, AppState>, path: String, name: String) -> Result<String, String> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.rename(&path, &name)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn recycle_item(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let engine = state.engine.clone();
+    tauri::async_runtime::spawn_blocking(move || engine.recycle(&path)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn copy_path(path: String) -> Result<(), String> {
     arboard::Clipboard::new().and_then(|mut c| c.set_text(path)).map_err(|e| e.to_string())
 }
@@ -368,7 +387,7 @@ fn main() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![search, details, quick_look, open_item, copy_path, hide, open_settings, close_settings, get_state, set_settings, pick_folder, set_autostart, rescan])
+        .invoke_handler(tauri::generate_handler![search, details, quick_look, open_item, open_with, rename_item, recycle_item, copy_path, hide, open_settings, close_settings, get_state, set_settings, pick_folder, set_autostart, rescan])
         .build(tauri::generate_context!())
         .expect("failed to start Seek")
         .run(|app, event| {

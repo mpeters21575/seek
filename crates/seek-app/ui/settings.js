@@ -133,7 +133,21 @@
         return row;
       }),
     );
-    $('skips').replaceChildren(...s.index.skip.map((k) => el('span', 'chip', k)));
+    // Redraw the chips only: the add field stays put, so typing focus survives saves.
+    for (const c of $('skips').querySelectorAll('.chip')) c.remove();
+    if (skipInput.parentNode !== $('skips')) $('skips').appendChild(skipInput);
+    skipInput.before(
+      ...s.index.skip.map((k, i) => {
+        const chip = el('span', 'chip', k);
+        const x = el('button', 'x', '×');
+        x.type = 'button';
+        x.setAttribute('aria-label', 'Stop skipping ' + k);
+        x.addEventListener('click', () => save((n) => n.index.skip.splice(i, 1)));
+        chip.appendChild(x);
+        return chip;
+      }),
+    );
+    $('reindex').disabled = !!st.status.scanning;
     $('index-opts').replaceChildren(...INDEX_OPTS.map(([id, label, sub]) => toggle(id, label, sub, s.index[id], () => save((n) => (n.index[id] = !n.index[id])))));
     renderStatus();
 
@@ -185,8 +199,30 @@
     render();
   }
 
+  // "Always skip": type a name, path or wildcard and press Enter.
+  const skipInput = el('input', 'chip-add');
+  skipInput.type = 'text';
+  skipInput.placeholder = '+ name, path or *.ext';
+  skipInput.setAttribute('aria-label', 'Add something to always skip');
+  skipInput.spellcheck = false;
+  skipInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation(); // don't close Settings
+      skipInput.value = '';
+      skipInput.blur();
+      return;
+    }
+    if (e.key !== 'Enter') return;
+    const v = skipInput.value.trim();
+    skipInput.value = '';
+    if (v && !st.settings.index.skip.some((k) => k.toLowerCase() === v.toLowerCase())) {
+      save((n) => n.index.skip.push(v));
+    }
+  });
+
   function renderStatus() {
     const s = st.status;
+    $('reindex').disabled = !!s.scanning;
     const w = $('watch');
     if (s.scanning) {
       w.className = 'watch busy';
@@ -236,12 +272,16 @@
     const p = await invoke('pick_folder');
     if (p && !st.settings.index.roots.includes(p)) save((n) => n.index.roots.push(p));
   });
+  $('reindex').addEventListener('click', () => {
+    $('reindex').disabled = true;
+    invoke('rescan');
+  });
   $('back').addEventListener('click', (e) => {
     e.preventDefault();
     invoke('close_settings');
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !recording) invoke('close_settings');
+    if (e.key === 'Escape' && !recording && document.activeElement !== skipInput) invoke('close_settings');
   });
 
   // Task Manager → Startup apps can change start-up while Settings is open.

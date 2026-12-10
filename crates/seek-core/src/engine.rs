@@ -513,6 +513,46 @@ impl Engine {
         Ok(())
     }
 
+    pub fn open_with(&self, path: &str) -> std::io::Result<()> {
+        actions::open_with(path)
+    }
+
+    /// Rename a file or folder in place. The index is updated right away, so the
+    /// next search shows the new name without waiting for the file watcher.
+    pub fn rename(&self, path: &str, new_name: &str) -> std::io::Result<String> {
+        let new = actions::rename(path, new_name)?;
+        if new.to_lowercase() == path.to_lowercase() {
+            // Case-only rename: the old path still "exists" on Windows and macOS, so
+            // drop the entry and let it be added again under its new spelling.
+            let mut idx = self.index.write();
+            if let Some(id) = idx.find_path(path) {
+                idx.remove(id);
+                idx.bump_version();
+            }
+        }
+        self.after_file_op(&[path, &new]);
+        Ok(new)
+    }
+
+    /// Move to the Recycle Bin / Trash, then drop it from the index and history.
+    pub fn recycle(&self, path: &str) -> std::io::Result<()> {
+        actions::recycle(path)?;
+        self.after_file_op(&[path]);
+        Ok(())
+    }
+
+    fn after_file_op(&self, paths: &[&str]) {
+        let batch = paths.iter().map(PathBuf::from).collect();
+        // The watcher sees the same change too and schedules the content refresh.
+        self.apply_changes(batch);
+        let (file, data) = {
+            let mut h = self.history.lock();
+            h.forget(paths[0]);
+            h.snapshot()
+        };
+        std::thread::spawn(move || History::save_bytes(&file, &data));
+    }
+
     // ───────────────────────────── background ─────────────────────────────
 
     fn apps_loop(self: Arc<Self>) {
@@ -929,6 +969,16 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(20), "content index never picked up the new document");
             std::thread::sleep(Duration::from_millis(100));
         }
+
+        // Rename shows up in the very next search (no waiting for the watcher).
+        // Paths come from search results, exactly as the launcher passes them.
+        let names = |q: &str| e.search(q, Scope::File, 10).unwrap().hits.into_iter().map(|h| h.name).collect::<Vec<_>>();
+        let path_of = |q: &str, name: &str| e.search(q, Scope::File, 10).unwrap().hits.into_iter().find(|h| h.name == name).unwrap().path;
+        let renamed = e.rename(&path_of("inventory", "Inventory.xlsx"), "Stocklist.xlsx").unwrap();
+        assert!(names("stocklist").contains(&"Stocklist.xlsx".to_string()), "{:?}", names("xlsx"));
+        assert!(!names("inventory").contains(&"Inventory.xlsx".to_string()));
+        e.rename(&renamed, "stockLIST.xlsx").unwrap(); // case only
+        assert!(names("stocklist").contains(&"stockLIST.xlsx".to_string()), "{:?}", names("stocklist"));
 
         // Details / preview pane.
         let d = e.details(&inv.path, Kind::File);

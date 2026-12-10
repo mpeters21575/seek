@@ -23,7 +23,9 @@ const DOC_EXTS: &[&str] = &["pdf", "docx", "pptx", "xlsx", "odt"];
 
 const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_DOC_BYTES: u64 = 40 * 1024 * 1024;
-const MAX_TOKENS_PER_DOC: usize = 3000;
+/// Distinct words kept per document: enough for whole books (a 300-page novel has
+/// ~15k), while a pathological file (a log of random IDs) can't bloat the index.
+const MAX_TOKENS_PER_DOC: usize = 60_000;
 const MAX_DOCS: usize = 250_000;
 const MAX_TOKENS_PER_TERM: usize = 512;
 const MIN_TOKEN: usize = 3;
@@ -74,12 +76,43 @@ pub fn in_pdf_parser() -> bool {
     IN_PDF_PARSER.with(|f| f.get())
 }
 
+/// Run PDF parsing with its panics caught (pdf-extract panics on malformed files;
+/// never let that take down the indexer or the preview).
+fn guarded_pdf<T>(parse: impl FnOnce() -> Option<T>) -> Option<T> {
+    IN_PDF_PARSER.with(|flag| flag.set(true));
+    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(parse));
+    IN_PDF_PARSER.with(|flag| flag.set(false));
+    out.ok()?
+}
+
 fn parse_pdf(bytes: &[u8]) -> Option<String> {
-    IN_PDF_PARSER.with(|f| f.set(true));
-    // pdf-extract can panic on malformed files; never let that take down the indexer.
-    let out = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem(bytes));
-    IN_PDF_PARSER.with(|f| f.set(false));
-    out.ok()?.ok()
+    guarded_pdf(|| pdf_extract::extract_text_from_mem(bytes).ok())
+}
+
+/// Text of the first `pages` pages only: for the preview pane, which shows a few
+/// lines, so a 400-page PDF costs about as much as a 3-page one.
+pub fn pdf_first_pages(path: &Path, pages: u32) -> Option<String> {
+    if std::fs::metadata(path).ok()?.len() > MAX_DOC_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    guarded_pdf(|| {
+        let mut doc = lopdf::Document::load_mem(&bytes).ok()?;
+        if doc.is_encrypted() && doc.decrypt("").is_err() {
+            return None;
+        }
+        let last = pages.min(doc.get_pages().len() as u32);
+        let mut text = String::new();
+        {
+            let mut out = pdf_extract::PlainTextOutput::new(&mut text);
+            for page in 1..=last {
+                if pdf_extract::output_doc_page(&doc, &mut out, page).is_err() {
+                    break;
+                }
+            }
+        }
+        Some(text)
+    })
 }
 
 /// Plain text of a document, or `None` if unsupported/unreadable.
@@ -131,7 +164,7 @@ fn xml_text(xml: &str, out: &mut String) {
     decode_entities(rest, out);
 }
 
-fn decode_entities(s: &str, out: &mut String) {
+pub(crate) fn decode_entities(s: &str, out: &mut String) {
     let mut rest = s;
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
@@ -346,7 +379,8 @@ fn intersect(a: &[u32], b: &[u32]) -> Vec<u32> {
 }
 
 const CACHE_MAGIC: &[u8; 8] = b"SEEKTXT\0";
-const CACHE_VERSION: u32 = 1;
+/// 2: documents were cut at 3,000 words in version 1, so re-read them whole.
+const CACHE_VERSION: u32 = 2;
 
 type Cached = FxHashMap<String, (i64, Vec<String>)>;
 
@@ -470,6 +504,47 @@ mod tests {
         Doc { path: p.into(), mtime: 1 }
     }
 
+    /// A small valid PDF with one line of text per page (offsets computed, so any reader accepts it).
+    pub(crate) fn make_pdf(pages: &[&str]) -> Vec<u8> {
+        let n = pages.len();
+        let mut objs: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            format!("<< /Type /Pages /Count {n} /Kids [{}] >>", (0..n).map(|i| format!("{} 0 R", 4 + i * 2)).collect::<Vec<_>>().join(" ")),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        ];
+        for (i, text) in pages.iter().enumerate() {
+            objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", 5 + i * 2));
+            let stream = format!("BT /F1 12 Tf 20 100 Td ({text}) Tj ET");
+            objs.push(format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()));
+        }
+        let mut out = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for off in offsets {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+
+    #[test]
+    fn preview_reads_only_the_first_pages() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("five.pdf");
+        std::fs::write(&p, make_pdf(&["alpha", "bravo", "charlie", "delta", "echo"])).unwrap();
+        let first = pdf_first_pages(&p, 3).unwrap();
+        assert!(first.contains("alpha") && first.contains("charlie"), "{first:?}");
+        assert!(!first.contains("delta") && !first.contains("echo"), "{first:?}");
+        // The whole-file path (used for the search index) still sees every page.
+        assert!(extract(&p, "pdf").unwrap().contains("echo"));
+        assert!(!in_pdf_parser());
+    }
+
     #[test]
     fn malformed_pdf_is_skipped_and_flag_is_reset() {
         let d = tempfile::tempdir().unwrap();
@@ -505,6 +580,15 @@ mod tests {
         }
         assert!(!t.contains(&"42".to_string()));
         assert_eq!(t.iter().filter(|w| *w == "invoice").count(), 1);
+    }
+
+    #[test]
+    fn words_at_the_end_of_long_documents_are_indexed() {
+        let mut text: String = (0..20_000).map(|i| format!("word{i:05}x ")).collect();
+        text.push_str("zanzibarfinale");
+        let mut toks = Vec::new();
+        tokenize(&text, &mut toks);
+        assert!(toks.iter().any(|t| t == "zanzibarfinale"), "last word missing of {}", toks.len());
     }
 
     #[test]

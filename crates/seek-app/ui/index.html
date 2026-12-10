@@ -53,6 +53,7 @@
       <span><kbd>Alt C</kbd>Copy path</span>
       <span><kbd>Space</kbd>Quick Look</span>
       <span><kbd>Tab</kbd>Next scope</span>
+      <span><kbd>⇧ F10</kbd>More</span>
     </div>
     <a href="#" class="settings-link" id="settings-link">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>
@@ -60,6 +61,20 @@
     </a>
   </footer>
 </main>
+
+<div class="menu" id="menu" role="menu" aria-label="Actions" hidden></div>
+
+<div class="ask" id="ask" hidden>
+  <form class="ask-card" id="ask-form" role="dialog" aria-modal="true" aria-labelledby="ask-title">
+    <div class="ask-title" id="ask-title"></div>
+    <input class="ask-input" id="ask-input" type="text" spellcheck="false" autocomplete="off" aria-labelledby="ask-title">
+    <div class="ask-error" id="ask-error" role="alert"></div>
+    <div class="ask-buttons">
+      <button type="button" class="ask-btn" id="ask-cancel">Cancel <kbd>Esc</kbd></button>
+      <button type="submit" class="ask-btn primary" id="ask-ok"></button>
+    </div>
+  </form>
+</div>
 
 <div class="ql" id="ql" hidden>
   <div class="ql-card" role="dialog" aria-modal="true" aria-labelledby="ql-name">

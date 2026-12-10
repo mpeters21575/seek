@@ -70,8 +70,23 @@ h2 { margin: 0; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 16px
 .remove:hover { background: #2a2823; color: #ece9e2; }
 .add { min-height: 38px; border: 1px dashed #4a463e; background: transparent; color: #c9c5bb; border-radius: 8px; font: inherit; font-size: 12px; cursor: pointer; }
 .add:hover { border-color: #6a655b; }
-.chip { font-family: 'JetBrains Mono', monospace; font-size: 11px; padding: 4px 8px; border-radius: 6px; background: #26241f; color: #c9c5bb; }
-.stats { margin-top: auto; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #6f6c65; line-height: 1.6; }
+.chip { font-family: 'JetBrains Mono', monospace; font-size: 11px; padding: 4px 8px; border-radius: 6px; background: #26241f; color: #c9c5bb; display: inline-flex; align-items: center; gap: 4px; }
+.chip .x { border: 0; background: transparent; color: #6f6c65; font: inherit; font-size: 13px; line-height: 1; padding: 0 0 0 2px; cursor: pointer; }
+.chip .x:hover { color: #f29bb3; }
+.chip-add {
+  font-family: 'JetBrains Mono', monospace; font-size: 11px; padding: 4px 8px; border-radius: 6px; width: 150px;
+  background: transparent; border: 1px dashed #4a463e; color: #ece9e2; outline: none;
+}
+.chip-add::placeholder { color: #6f6c65; }
+.chip-add:focus { border-color: var(--accent); border-style: solid; }
+.foot { margin-top: auto; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.stats { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #6f6c65; line-height: 1.6; }
+.reindex {
+  flex-shrink: 0; font: inherit; font-size: 12px; padding: 6px 12px; border-radius: 999px; cursor: pointer;
+  border: 1px solid #34312b; background: transparent; color: #c9c5bb;
+}
+.reindex:hover { border-color: #4a463e; color: #ece9e2; }
+.reindex:disabled { opacity: .5; cursor: default; }
 
 /* Accent swatches */
 .accents { display: flex; gap: 10px; }

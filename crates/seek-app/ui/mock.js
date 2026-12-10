@@ -79,6 +79,23 @@
         const it = items.find((i) => i.path === args.path);
         await new Promise((r) => setTimeout(r, 40));
         if (it.kind === 'app') return { type: 'none', badge: 'APP' };
+        if (it.name === 'Invoice template.docx') return { type: 'doc', truncated: false, blocks: [
+          { t: 'h', level: 1, runs: [{ text: 'Invoice' }] },
+          { t: 'p', runs: [{ text: 'Acme Audio B.V.', b: true }, { text: '\nKeizersgracht 12, Amsterdam' }] },
+          { t: 'h', level: 2, runs: [{ text: 'Bill to' }] },
+          { t: 'p', runs: [{ text: '[Customer name]', i: true }, { text: '\n[Address]' }] },
+          { t: 'table', header: true, rows: [['Description', 'Qty', 'Price', 'Total'], ['Bookshelf speaker kit', '2', '€ 349.00', '€ 698.00'], ['Crossover board', '2', '€ 59.00', '€ 118.00'], ['', '', 'Total', '€ 816.00']] },
+          { t: 'h', level: 2, runs: [{ text: 'Payment terms' }] },
+          { t: 'p', list: 1, runs: [{ text: 'Pay within ' }, { text: '14 days', b: true }, { text: ' of the invoice date.' }] },
+          { t: 'p', list: 1, runs: [{ text: 'Quote the invoice number with your payment.' }] },
+          { t: 'p', list: 2, runs: [{ text: 'IBAN NL00 BANK 0123 4567 89', u: true }] },
+        ] };
+        if (it.name === 'Inventory.xlsx') return { type: 'doc', truncated: false, blocks: [
+          { t: 'section', title: 'Stock' },
+          { t: 'table', header: true, rows: [['SKU', 'Item', 'In stock', 'Reorder at', 'Unit price'], ['SP-104', 'Woofer 6.5"', '42', '20', '64.5'], ['SP-221', 'Tweeter 1"', '18', '20', '38'], ['CX-010', 'Crossover board', '7', '10', '59'], ['CB-300', 'Cabinet kit, oak', '12', '5', '129'], ['WR-002', 'Speaker wire, 10 m', '96', '30', '12.95']] },
+          { t: 'section', title: 'Suppliers' },
+          { t: 'table', header: true, rows: [['Supplier', 'Country', 'Lead time (days)'], ['SB Acoustics', 'Indonesia', '35'], ['Visaton', 'Germany', '10']] },
+        ] };
         const p = previews[it.name];
         if (p && p.type === 'text') return { type: 'text', text: (p.text + '\n\n').repeat(it.name.endsWith('.cs') ? 1 : 3), truncated: false, mono: !/\.(pdf|docx)$/.test(it.name) };
         if (p && p.type === 'folder') return { type: 'folder', total: 48, children: p.children.map((c) => ({ ...c, size: c.folder ? '' : '214 KB' })) };
@@ -104,6 +121,21 @@
       }
       case 'pick_folder': return '~\\Music';
       case 'copy_path': return null;
+      case 'open_with': return null;
+      case 'rename_item': {
+        const it = items.find((x) => x.path === args.path);
+        const name = args.name.trim();
+        if (/[\\/:*?"<>|]/.test(name) || !name) throw 'A name can\'t contain \\ / : * ? " < > |';
+        if (items.some((x) => x !== it && x.dir === it.dir && x.name.toLowerCase() === name.toLowerCase())) throw `"${name}" already exists`;
+        it.name = name;
+        it.path = it.dir + '/' + name;
+        return it.path;
+      }
+      case 'recycle_item': {
+        const i = items.findIndex((x) => x.path === args.path);
+        if (i >= 0) items.splice(i, 1);
+        return null;
+      }
       case 'open_settings': location.href = 'settings.html'; return null;
       case 'close_settings': location.href = 'index.html'; return null;
       default: return null;

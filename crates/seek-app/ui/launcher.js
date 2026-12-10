@@ -21,6 +21,8 @@
   let qlSeq = 0;
   let qlPath = null; // file currently shown in Quick Look
   let total = 0;
+  let platform = 'windows';
+  let keepAfterRun = null; // path to keep selected after the next search (rename)
   let sel = 0;
   let seq = 0;
   let detailTimer = 0;
@@ -145,6 +147,18 @@
   // ── search ────────────────────────────────────────────────────
   async function run() {
     const my = ++seq;
+    // Empty search box: no results, just the search bar (like Spotlight).
+    const idle = !input.value.trim();
+    $('panel').classList.toggle('idle', idle);
+    if (idle) {
+      closeMenu();
+      closeQuickLook();
+      rawHits = hits = heads = [];
+      total = 0;
+      sel = 0;
+      render();
+      return;
+    }
     let r;
     try {
       r = await invoke('search', { q: input.value, scope });
@@ -155,7 +169,8 @@
     if (!r || my !== seq) return; // superseded by a newer keystroke
     rawHits = r.hits;
     total = r.total;
-    arrange(qlOpen && hits[sel] ? hits[sel].path : null);
+    arrange(keepAfterRun ?? (qlOpen && hits[sel] ? hits[sel].path : null));
+    keepAfterRun = null;
     render();
   }
 
@@ -465,9 +480,108 @@
         setQlNote(q.total > q.children.length ? `Showing ${fmt(q.children.length)} of ${fmt(q.total)} items` : `${fmt(q.total)} ${q.total === 1 ? 'item' : 'items'}`);
         break;
       }
+      case 'doc':
+        qlBody.appendChild(docView(q.blocks, (h.ext || '').toLowerCase()));
+        if (q.truncated) setQlNote('Showing the first part of this file. Press ↵ to open the whole file.');
+        break;
       default:
         qlBody.appendChild(emptyQl(q.badge || h.ext || '·', h.kind === 'app' ? 'Press ↵ to start this app' : 'No preview for this kind of file'));
     }
+  }
+
+  // Word / Excel / PowerPoint, from structured blocks. Only text nodes: nothing in a
+  // document can add markup to the launcher.
+  function docView(blocks, ext) {
+    const page = document.createElement('div');
+    page.className = 'ql-doc ' + (ext === 'xlsx' ? 'sheet' : ext === 'pptx' ? 'deck' : 'page');
+    let box = page; // PowerPoint: blocks of a slide go into that slide's card
+    const runs = (el, rs) => {
+      for (const r of rs) {
+        let node = document.createTextNode(r.text);
+        for (const [flag, tag] of [['u', 'u'], ['i', 'em'], ['b', 'strong']]) {
+          if (!r[flag]) continue;
+          const w = document.createElement(tag);
+          w.appendChild(node);
+          node = w;
+        }
+        el.appendChild(node);
+      }
+      return el;
+    };
+    for (const b of blocks) {
+      switch (b.t) {
+        case 'section': {
+          const head = document.createElement('div');
+          head.className = 'ql-sec';
+          head.textContent = b.title;
+          if (ext === 'pptx') {
+            box = document.createElement('section');
+            box.className = 'ql-slide';
+            page.append(head, box);
+          } else {
+            page.appendChild(head);
+          }
+          break;
+        }
+        case 'h': box.appendChild(runs(document.createElement('h' + Math.min(6, b.level + 1)), b.runs)); break;
+        case 'p': {
+          const p = runs(document.createElement('p'), b.runs);
+          if (b.list) {
+            p.className = 'li';
+            p.style.setProperty('--lvl', b.list - 1);
+          }
+          box.appendChild(p);
+          break;
+        }
+        case 'table': {
+          const wrap = document.createElement('div');
+          wrap.className = 'tbl';
+          const t = document.createElement('table');
+          if (ext === 'xlsx') {
+            // Column letters and row numbers, as in Excel.
+            const tr = t.insertRow();
+            tr.className = 'axis';
+            tr.appendChild(document.createElement('th'));
+            for (let c = 0; c < (b.rows[0] || []).length; c++) {
+              const th = document.createElement('th');
+              th.textContent = colName(c);
+              tr.appendChild(th);
+            }
+          }
+          b.rows.forEach((row, i) => {
+            const tr = t.insertRow();
+            if (ext === 'xlsx') {
+              const th = document.createElement('th');
+              th.textContent = i + 1;
+              tr.appendChild(th);
+            }
+            for (const cell of row) {
+              const td = document.createElement(b.header && i === 0 && ext !== 'xlsx' ? 'th' : 'td');
+              td.textContent = cell;
+              if (ext === 'xlsx' && cell !== '' && !isNaN(Number(cell))) td.className = 'num';
+              tr.appendChild(td);
+            }
+          });
+          wrap.appendChild(t);
+          box.appendChild(wrap);
+          break;
+        }
+        case 'img': {
+          const img = document.createElement('img');
+          img.alt = '';
+          img.src = b.src.startsWith('data:image/') ? b.src : '';
+          box.appendChild(img);
+          break;
+        }
+      }
+    }
+    return page;
+  }
+
+  function colName(i) {
+    let s = '';
+    for (i++; i > 0; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + ((i - 1) % 26)) + s;
+    return s;
   }
 
   function emptyQl(badge, text) {
@@ -513,6 +627,206 @@
     }
   }
 
+  // ── more actions: menu, open with, rename, recycle ────────────
+  const menu = $('menu');
+  let menuOpen = false;
+  let menuItems = [];
+  let menuSel = 0;
+  const trashName = () => (platform === 'windows' ? 'Recycle Bin' : 'Trash');
+
+  function actionsFor(h) {
+    const onDisk = h.kind !== 'app';
+    return [
+      ['Open', '↵', () => openSel(false)],
+      h.kind === 'file' && platform === 'windows' && ['Open with…', '⇧ ↵', openWithSel],
+      ['Reveal in folder', 'Ctrl ↵', () => openSel(true)],
+      ['Copy path', 'Alt C', copySel],
+      onDisk && '-',
+      onDisk && ['Rename…', 'F2', renameSel],
+      onDisk && ['Move to ' + trashName(), 'Del', recycleSel, 'danger'],
+    ].filter(Boolean);
+  }
+
+  function openMenu(x, y) {
+    const h = hits[sel];
+    if (!h) return;
+    closeQuickLook();
+    menu.replaceChildren();
+    menuItems = [];
+    for (const a of actionsFor(h)) {
+      if (a === '-') {
+        menu.appendChild(document.createElement('hr'));
+        continue;
+      }
+      const [label, key, act, cls] = a;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      if (cls) b.classList.add(cls);
+      b.append(span('l', label), span('k', key));
+      const i = menuItems.length;
+      b.addEventListener('click', () => runMenu(i));
+      b.addEventListener('mousemove', () => markMenu(i));
+      menu.appendChild(b);
+      menuItems.push({ b, act });
+    }
+    menu.hidden = false;
+    menuOpen = true;
+    markMenu(0);
+    if (x == null) {
+      const row = results.querySelectorAll('.row')[sel];
+      const r = row ? row.getBoundingClientRect() : results.getBoundingClientRect();
+      x = r.right - menu.offsetWidth - 12;
+      y = r.bottom - 4;
+    }
+    x = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8));
+    if (y + menu.offsetHeight > innerHeight - 8) y = Math.max(8, y - menu.offsetHeight - 40);
+    menu.style.left = x + 'px';
+    menu.style.top = y + 'px';
+  }
+
+  function markMenu(i) {
+    menuSel = (i + menuItems.length) % menuItems.length;
+    menuItems.forEach((m, j) => m.b.classList.toggle('on', j === menuSel));
+  }
+
+  function closeMenu() {
+    if (!menuOpen) return;
+    menuOpen = false;
+    menu.hidden = true;
+  }
+
+  function runMenu(i) {
+    const m = menuItems[i];
+    closeMenu();
+    if (m) m.act();
+  }
+
+  function menuKeys(e) {
+    switch (e.key) {
+      case 'ArrowDown': e.preventDefault(); markMenu(menuSel + 1); return true;
+      case 'ArrowUp': e.preventDefault(); markMenu(menuSel - 1); return true;
+      case 'Enter': case ' ': e.preventDefault(); runMenu(menuSel); return true;
+      case 'Escape': case 'Tab': case 'ContextMenu': e.preventDefault(); closeMenu(); return true;
+      case 'F10': if (e.shiftKey) { e.preventDefault(); closeMenu(); return true; }
+    }
+    closeMenu(); // anything else: back to the search box
+    return false;
+  }
+
+  async function openWithSel() {
+    const h = hits[sel];
+    if (!h || h.kind !== 'file' || platform !== 'windows') return;
+    try {
+      await invoke('open_with', { path: h.path });
+      invoke('hide'); // the "Open with" chooser must not sit behind the launcher
+    } catch (e) {
+      flash(String(e).slice(0, 40));
+    }
+  }
+
+  // Small dialog for rename (with a text field) and for confirming a move to the bin.
+  const ask = $('ask');
+  const askInput = $('ask-input');
+  const askOk = $('ask-ok');
+  let askRun = null;
+
+  function openAsk({ title, value = null, ok, danger = false, folder = false, act }) {
+    closeQuickLook();
+    $('ask-title').textContent = title;
+    $('ask-error').textContent = '';
+    askInput.hidden = value == null;
+    askInput.value = value ?? '';
+    askOk.textContent = ok;
+    askOk.className = 'ask-btn ' + (danger ? 'danger' : 'primary');
+    askRun = act;
+    ask.hidden = false;
+    if (value != null) {
+      askInput.focus();
+      const dot = folder ? -1 : value.lastIndexOf('.');
+      askInput.setSelectionRange(0, dot > 0 ? dot : value.length); // the name without its extension
+    } else {
+      askOk.focus();
+    }
+  }
+
+  function closeAsk() {
+    ask.hidden = true;
+    askRun = null;
+    input.focus();
+  }
+
+  $('ask-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!askRun || askOk.disabled) return;
+    askOk.disabled = true;
+    try {
+      await askRun(askInput.value);
+      closeAsk();
+    } catch (err) {
+      $('ask-error').textContent = String(err);
+    } finally {
+      askOk.disabled = false;
+    }
+  });
+  $('ask-cancel').addEventListener('click', closeAsk);
+  ask.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeAsk();
+    }
+  });
+  ask.addEventListener('mousedown', (e) => {
+    if (e.target === ask) closeAsk();
+  });
+
+  function renameSel() {
+    const h = hits[sel];
+    if (!h || h.kind === 'app') return;
+    openAsk({
+      title: 'Rename',
+      value: h.name,
+      ok: 'Rename',
+      folder: h.kind === 'folder',
+      act: async (name) => {
+        if (name.trim() === h.name) return;
+        keepAfterRun = await invoke('rename_item', { path: h.path, name });
+        detailCache.clear();
+        await run();
+        flash('Renamed');
+      },
+    });
+  }
+
+  function recycleSel() {
+    const h = hits[sel];
+    if (!h || h.kind === 'app') return;
+    openAsk({
+      title: `Move “${h.name}” to the ${trashName()}?`,
+      ok: 'Move to ' + trashName(),
+      danger: true,
+      act: async () => {
+        await invoke('recycle_item', { path: h.path });
+        detailCache.clear();
+        await run(); // the selection stays at the same position
+        flash('Moved to ' + trashName());
+      },
+    });
+  }
+
+  results.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const row = e.target.closest('.row');
+    if (!row) return;
+    navMode = true;
+    select(Number(row.dataset.i));
+    openMenu(e.clientX, e.clientY);
+  });
+  document.addEventListener('mousedown', (e) => {
+    if (menuOpen && !e.target.closest('.menu')) closeMenu();
+  });
+
   // ── input ─────────────────────────────────────────────────────
   input.addEventListener('input', () => {
     navMode = false;
@@ -544,7 +858,25 @@
   }
 
   input.addEventListener('keydown', (e) => {
+    if (!ask.hidden) return;
+    if (menuOpen && menuKeys(e)) return;
     if (qlOpen && quickLookKeys(e)) return;
+    if ((e.key === 'F10' && e.shiftKey) || e.key === 'ContextMenu') {
+      e.preventDefault();
+      openMenu();
+      return;
+    }
+    if (e.key === 'F2' && hits.length) {
+      e.preventDefault();
+      renameSel();
+      return;
+    }
+    // Delete removes letters while typing; after moving through results it means "to the bin".
+    if (e.key === 'Delete' && navMode && hits.length && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      recycleSel();
+      return;
+    }
     if (e.key === ' ' && navMode && hits.length && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
       openQuickLook();
@@ -555,7 +887,11 @@
       case 'ArrowUp': e.preventDefault(); navMode = true; select(sel - 1); return;
       case 'PageDown': e.preventDefault(); navMode = true; select(sel + 8); return;
       case 'PageUp': e.preventDefault(); navMode = true; select(sel - 8); return;
-      case 'Enter': e.preventDefault(); openSel(e.ctrlKey || e.metaKey); return;
+      case 'Enter':
+        e.preventDefault();
+        if (e.shiftKey) openWithSel();
+        else openSel(e.ctrlKey || e.metaKey);
+        return;
       case 'Tab': e.preventDefault(); cycleScope(e.shiftKey ? -1 : 1); return;
       case 'Escape':
         e.preventDefault();
@@ -602,7 +938,7 @@
     invoke('open_settings');
   });
   document.addEventListener('mousedown', (e) => {
-    if (e.target !== input && !e.target.closest('.sel-dir')) e.preventDefault();
+    if (e.target !== input && !e.target.closest('.sel-dir, .ask')) e.preventDefault();
   });
 
   // ── backend events ────────────────────────────────────────────
@@ -613,6 +949,8 @@
   });
   listen('seek://hidden', () => {
     closeQuickLook();
+    closeMenu();
+    if (!ask.hidden) closeAsk();
     navMode = false;
     if (settings && settings.clear_on_close) {
       input.value = '';
@@ -642,6 +980,7 @@
   invoke('get_state').then((s) => {
     settings = s.settings;
     status = s.status;
+    platform = s.platform || platform;
     SeekTheme.apply(settings);
     renderGroupSwitch();
     if (mock && !input.value) input.value = 'inv'; // the design's example state

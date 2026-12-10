@@ -121,7 +121,9 @@ fn file_preview(path: &str, ext: &str, len: u64) -> Preview {
         if len > 40 * 1024 * 1024 {
             return Preview::None;
         }
-        return match content::extract(Path::new(path), ext) {
+        // The pane shows ~60 lines: for PDFs, read the first pages only.
+        let text = if ext == "pdf" { content::pdf_first_pages(Path::new(path), 3) } else { content::extract(Path::new(path), ext) };
+        return match text {
             Some(text) => text_preview(&collapse_blank_lines(&text)),
             None => Preview::None,
         };
@@ -150,6 +152,8 @@ pub enum QuickLook {
     /// Rendered by the web view itself from the file: `image`, `pdf`, `video` or `audio`.
     Media { media: &'static str },
     Folder { children: Vec<QlChild>, total: usize },
+    /// Word, Excel or PowerPoint with its structure (see [`crate::office`]).
+    Doc { blocks: Vec<crate::office::Block>, truncated: bool },
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -204,6 +208,11 @@ pub fn quick_look(path: &str, kind: Kind) -> QuickLook {
     let lower = ext.to_lowercase();
     if let Some(media) = media_kind(&lower) {
         return QuickLook::Media { media };
+    }
+    if matches!(lower.as_str(), "docx" | "pptx" | "xlsx") && md.len() <= 100 * 1024 * 1024 {
+        if let Some(doc) = crate::office::render(Path::new(path), &lower).filter(|d| !d.blocks.is_empty()) {
+            return QuickLook::Doc { blocks: doc.blocks, truncated: doc.truncated };
+        }
     }
     if matches!(lower.as_str(), "docx" | "pptx" | "xlsx" | "odt") {
         return match content::extract(Path::new(path), &lower) {
