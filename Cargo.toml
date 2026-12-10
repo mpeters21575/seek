@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/seek-core", "crates/seek-app", "crates/seek-sign"]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.6.2"
 edition = "2021"
 license = "MIT"
 
