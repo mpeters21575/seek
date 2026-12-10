@@ -402,7 +402,14 @@ fn save_cache(path: &Path, docs: &[(Doc, Vec<String>)]) -> std::io::Result<()> {
 pub fn build_index(files: Vec<Doc>, cache: &Path, cancel: &AtomicBool, progress: &AtomicUsize) -> Option<ContentIndex> {
     let old = load_cache(cache);
     let threads = (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) / 4).max(1);
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("seek-content-{i}")).build().ok()?;
+    // Large stacks: deeply nested PDFs recurse deeply in the parser, and a stack
+    // overflow aborts the whole process (catch_unwind cannot stop it).
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .stack_size(64 << 20)
+        .thread_name(|i| format!("seek-content-{i}"))
+        .build()
+        .ok()?;
     let mut files = files;
     files.truncate(MAX_DOCS);
     let docs: Vec<(Doc, Vec<String>)> = pool.install(|| {
@@ -418,11 +425,13 @@ pub fn build_index(files: Vec<Doc>, cache: &Path, cancel: &AtomicBool, progress:
                         return Some((d, toks.clone()));
                     }
                 }
-                let ext = Path::new(&d.path).extension()?.to_string_lossy().to_lowercase();
-                let text = extract(Path::new(&d.path), &ext)?;
+                // Files with no text (scanned PDFs) or that fail to parse are kept with an
+                // empty word list, so they are not parsed again until they change.
                 let mut toks = Vec::new();
-                tokenize(&text, &mut toks);
-                (!toks.is_empty()).then_some((d, toks))
+                if let Some(text) = Path::new(&d.path).extension().and_then(|e| extract(Path::new(&d.path), &e.to_string_lossy().to_lowercase())) {
+                    tokenize(&text, &mut toks);
+                }
+                Some((d, toks))
             })
             .collect()
     });
@@ -433,7 +442,7 @@ pub fn build_index(files: Vec<Doc>, cache: &Path, cancel: &AtomicBool, progress:
     if let Err(e) = save_cache(cache, &docs) {
         log::warn!("could not save content cache: {e}");
     }
-    Some(ContentIndex::build(docs))
+    Some(ContentIndex::build(docs.into_iter().filter(|(_, toks)| !toks.is_empty()).collect()))
 }
 
 #[cfg(test)]
@@ -442,6 +451,23 @@ mod tests {
 
     fn doc(p: &str) -> Doc {
         Doc { path: p.into(), mtime: 1 }
+    }
+
+    #[test]
+    fn empty_documents_are_cached_and_not_reread() {
+        let d = tempfile::tempdir().unwrap();
+        let empty = d.path().join("blank.txt");
+        std::fs::write(&empty, "   ").unwrap();
+        let cache = d.path().join("content.bin");
+        let files = vec![Doc { path: empty.to_string_lossy().into(), mtime: 5 }];
+        let (c, p) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let ci = build_index(files.clone(), &cache, &c, &p).unwrap();
+        assert!(ci.is_empty());
+        // Kept in the cache with no words, at the same modified time.
+        assert_eq!(load_cache(&cache).get(&files[0].path), Some(&(5, Vec::new())));
+        // Not read again: replace the file's text without changing the recorded mtime.
+        std::fs::write(&empty, "zanzibar").unwrap();
+        assert!(build_index(files, &cache, &c, &p).unwrap().is_empty());
     }
 
     #[test]

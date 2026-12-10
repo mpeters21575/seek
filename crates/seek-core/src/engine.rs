@@ -119,6 +119,17 @@ fn file_name(p: &str) -> &str {
     p.rsplit(['/', '\\']).next().unwrap_or(p)
 }
 
+/// Would the content index read this file?
+fn is_doc(name: &str) -> bool {
+    name.rfind('.').is_some_and(|i| content::indexable(&name[i + 1..].to_ascii_lowercase()))
+}
+
+/// Wait after the last document change before refreshing the content index.
+#[cfg(not(test))]
+const CONTENT_REFRESH_DELAY: Duration = Duration::from_secs(20);
+#[cfg(test)]
+const CONTENT_REFRESH_DELAY: Duration = Duration::from_secs(1);
+
 fn parent_of(p: &str) -> &str {
     match p.rfind(['/', '\\']) {
         Some(0) => &p[..1],
@@ -532,6 +543,8 @@ impl Engine {
         let mut last_save = Instant::now();
         let mut last_drive_check = Instant::now();
         let mut drives_seen = drives::external_roots();
+        // Set when the watcher saw a document added or changed; the content index is refreshed once things settle.
+        let mut docs_changed_at: Option<Instant> = None;
 
         loop {
             if need_scan && !self.stopping.load(Ordering::Relaxed) {
@@ -552,6 +565,7 @@ impl Engine {
                 }
                 dirty = false;
                 last_save = Instant::now();
+                docs_changed_at = None;
                 self.spawn_content_build();
             }
 
@@ -580,8 +594,16 @@ impl Engine {
 
             if !pending.is_empty() && (last_event.elapsed() >= Duration::from_millis(250) || first_pending.elapsed() >= Duration::from_secs(2)) {
                 let batch = std::mem::take(&mut pending);
-                if self.apply_changes(batch) {
-                    dirty = true;
+                let (changed, docs_changed) = self.apply_changes(batch);
+                dirty |= changed;
+                if docs_changed {
+                    docs_changed_at = Some(Instant::now());
+                }
+            }
+            if docs_changed_at.is_some_and(|t| t.elapsed() >= CONTENT_REFRESH_DELAY) && !self.status.lock().content_building {
+                docs_changed_at = None;
+                if self.settings.read().index.contents {
+                    self.spawn_content_build();
                 }
             }
             if dirty && last_save.elapsed() >= Duration::from_secs(120) {
@@ -664,14 +686,16 @@ impl Engine {
         self.refresh_counts();
     }
 
-    /// Re-check changed paths against the filesystem; returns true if the index changed.
-    fn apply_changes(&self, batch: FxHashSet<PathBuf>) -> bool {
+    /// Re-check changed paths against the filesystem. Returns (index changed,
+    /// a document the content index reads was added or modified).
+    fn apply_changes(&self, batch: FxHashSet<PathBuf>) -> (bool, bool) {
         let s = self.settings();
         let rules = Rules::new(&s.index.skip, s.index.hidden);
         let mut paths: Vec<String> = batch.into_iter().map(|p| settings::normalize(&p).to_string_lossy().into_owned()).collect();
         paths.sort_by_key(|p| p.matches(['/', '\\']).count()); // parents before children
         paths.dedup();
         let mut changed = false;
+        let mut docs_changed = false;
         for p in paths {
             let md = std::fs::symlink_metadata(&p).ok();
             let existing = self.index.read().find_path(&p);
@@ -688,16 +712,26 @@ impl Engine {
                     let mut idx = self.index.write();
                     let was_dir = idx.meta(id).kind() == Kind::Folder;
                     if was_dir == md.is_dir() {
-                        idx.set_mtime(id, system_time_to_unix(md.modified()));
+                        let mtime = system_time_to_unix(md.modified());
+                        if !was_dir && idx.meta(id).mtime != mtime && is_doc(file_name(&p)) {
+                            docs_changed = true;
+                        }
+                        idx.set_mtime(id, mtime);
                     } else {
                         idx.remove(id);
                         idx.bump_version();
                         drop(idx);
-                        self.add_path(&p, &md, &rules);
+                        docs_changed |= self.add_path(&p, &md, &rules) && (md.is_dir() || is_doc(file_name(&p)));
                     }
                     changed = true;
                 }
-                (Some(md), None) => changed |= self.add_path(&p, &md, &rules),
+                (Some(md), None) => {
+                    if self.add_path(&p, &md, &rules) {
+                        changed = true;
+                        // A new folder may contain documents too.
+                        docs_changed |= md.is_dir() || is_doc(file_name(&p));
+                    }
+                }
                 (None, None) => {}
             }
         }
@@ -705,7 +739,7 @@ impl Engine {
             *self.last.lock() = None;
             self.refresh_counts();
         }
-        changed
+        (changed, docs_changed)
     }
 
     fn add_path(&self, p: &str, md: &std::fs::Metadata, rules: &Rules) -> bool {
@@ -738,7 +772,10 @@ impl Engine {
 
     fn spawn_content_build(self: &Arc<Self>) {
         if !self.settings.read().index.contents {
+            // Stop any build still running, or it would install its result anyway.
+            self.content_cancel.lock().store(true, Ordering::SeqCst);
             *self.content.write() = None;
+            self.set_status(|s| s.content_building = false);
             self.refresh_counts();
             return;
         }
@@ -753,10 +790,7 @@ impl Engine {
             (0..idx.len() as u32)
                 .filter(|&id| {
                     let m = idx.meta(id);
-                    m.kind() == Kind::File && m.flags & (F_DELETED | F_ROOT) == 0 && {
-                        let name = idx.name(id);
-                        name.rfind('.').is_some_and(|i| content::indexable(&name[i + 1..].to_ascii_lowercase()))
-                    }
+                    m.kind() == Kind::File && m.flags & (F_DELETED | F_ROOT) == 0 && is_doc(idx.name(id))
                 })
                 .map(|id| Doc { path: idx.path(id), mtime: idx.meta(id).mtime })
                 .collect()
@@ -770,7 +804,11 @@ impl Engine {
                 let t = Instant::now();
                 if let Some(ci) = content::build_index(files, &me.paths.content_cache, &cancel, &progress) {
                     log::info!("content index: {} documents in {:?}", ci.len(), t.elapsed());
-                    *me.content.write() = Some(Arc::new(ci));
+                    // Hold the lock while checking, so a cancel can't slip in between.
+                    let mut slot = me.content.write();
+                    if !cancel.load(Ordering::SeqCst) {
+                        *slot = Some(Arc::new(ci));
+                    }
                 }
                 if !cancel.load(Ordering::SeqCst) {
                     me.set_status(|s| s.content_building = false);
@@ -845,6 +883,14 @@ mod tests {
         let t = Instant::now();
         while e.search("brandnew", Scope::All, 10).unwrap().hits.iter().any(|h| h.name == "brand-new-report.txt") {
             assert!(t.elapsed() < Duration::from_secs(15), "watcher never saw the delete");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        // A document written after startup becomes searchable by its text.
+        std::fs::write(root.join("later.md"), "notes about the zanzibar offsite").unwrap();
+        let t = Instant::now();
+        while !e.search("zanzibar", Scope::File, 10).unwrap().hits.iter().any(|h| h.name == "later.md" && h.content) {
+            assert!(t.elapsed() < Duration::from_secs(20), "content index never picked up the new document");
             std::thread::sleep(Duration::from_millis(100));
         }
 

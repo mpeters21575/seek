@@ -135,7 +135,8 @@ pub struct Paths {
 }
 
 impl Paths {
-    /// Windows: `%APPDATA%\Seek\settings.toml`, cache in `%LOCALAPPDATA%\Seek`.
+    /// Windows: `%APPDATA%\Seek\settings.toml`, cache in `%LOCALAPPDATA%\SeekIndex`
+    /// (not `%LOCALAPPDATA%\Seek`: that is where the installer puts the program).
     /// macOS/Linux: `~/.config/seek/settings.toml`, cache in the OS cache folder.
     pub fn detect() -> Paths {
         let config = if cfg!(windows) {
@@ -143,7 +144,8 @@ impl Paths {
         } else {
             home().join(".config").join("seek")
         };
-        let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("Seek");
+        let cache_name = if cfg!(windows) { "SeekIndex" } else { "Seek" };
+        let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join(cache_name);
         Paths::in_dirs(&config, &cache)
     }
 
