@@ -1,0 +1,11 @@
+[package]
+name = "seek-sign"
+description = "Makes the update signing key and signs Seek.exe for a release (not shipped)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+minisign = "0.11"
+minisign-verify = "0.3"

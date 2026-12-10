@@ -4,6 +4,10 @@ name: Release
 # installer and publish it as a GitHub release, together with the bare `Seek.exe`
 # that running copies download to update themselves (crates/seek-app/src/update.rs).
 # Keep that asset name: older versions look for exactly `Seek.exe`.
+#
+# `Seek.exe` is signed (`Seek.exe.minisig`) with the secret key in the repository secret
+# SEEK_SIGNING_KEY; installed copies refuse an update without a valid signature. The
+# public key is crates/seek-app/update-key.pub. See crates/seek-sign.
 on:
   push:
     tags: ["v*"]
@@ -31,6 +35,13 @@ jobs:
       - name: Build the installer
         working-directory: crates/seek-app
         run: cargo tauri build --bundles nsis
+      - name: Sign Seek.exe for updates
+        shell: bash
+        env:
+          SEEK_SIGNING_KEY: ${{ secrets.SEEK_SIGNING_KEY }}
+        run: |
+          [ -n "$SEEK_SIGNING_KEY" ] || { echo "The SEEK_SIGNING_KEY secret is missing; refusing to publish an unsigned update"; exit 1; }
+          cargo run -q -p seek-sign -- sign target/release/Seek.exe "${GITHUB_REF_NAME#v}"
       - name: Publish the release
         shell: bash
         env:
@@ -39,7 +50,8 @@ jobs:
           v=${GITHUB_REF_NAME#v}
           exe="target/release/bundle/nsis/Seek_${v}_x64-setup.exe"
           app="target/release/Seek.exe"
-          ls -l "$exe" "$app"
+          sig="target/release/Seek.exe.minisig"
+          ls -l "$exe" "$app" "$sig"
           notes="docs/releases/$GITHUB_REF_NAME.md"
           if [ -f "$notes" ]; then n=(--notes-file "$notes"); else n=(--generate-notes); fi
-          gh release create "$GITHUB_REF_NAME" "$exe" "$app" --title "Seek $v" "${n[@]}"
+          gh release create "$GITHUB_REF_NAME" "$exe" "$app" "$sig" --title "Seek $v" "${n[@]}"

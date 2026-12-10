@@ -398,7 +398,8 @@ after start) it asks GitHub for the latest release. When that is newer, the laun
 **Update to Seek x.y.z** next to the logo, and the tray menu gets the same entry. Click it and Seek:
 
 1. downloads `Seek.exe` from the release into its own folder, as `Seek.exe.new`,
-2. checks the size and the SHA-256 that GitHub publishes for the file, and that it is a Windows program,
+2. checks its signature (below), the size and SHA-256 that GitHub publishes, and that it is a
+   Windows program,
 3. renames the running `Seek.exe` to `Seek.exe.old` and puts the new one in its place (if
    anything fails, the old one is put back and the notice says why),
 4. starts the new version and quits; the new version waits for the old one to close, opens the
@@ -407,8 +408,20 @@ after start) it asks GitHub for the latest release. When that is newer, the laun
 Settings, history and the index are untouched, and for an installed Seek the version in
 *Settings → Apps* is updated too. It works for the portable copy as well, as long as its folder
 is writable. Turn the check off with **Check for updates** in Settings; Seek then makes no
-network requests at all. The download is not code-signed: trust comes from HTTPS and GitHub's
-checksum, so whoever can publish releases on this repository can ship code to every user.
+network requests at all.
+
+**Signed updates.** Every release carries `Seek.exe.minisig`, a
+[minisign](https://jedisct1.github.io/minisign/) (Ed25519) signature made in the release
+workflow with a key only the maintainer holds. The public half is built into Seek. Seek
+installs an update only when that signature is valid for exactly that file *and* that version,
+so a tampered download, a fake release or an older signed build passed off as newer is refused,
+even if GitHub, HTTPS or a company proxy were compromised. A release without a signature or
+checksum is not offered at all. The very first signed version still has to be installed by an
+older Seek that only checks the checksum, or by hand.
+
+**Turning updates off for good** (for machines where IT manages software): add
+`disable_updates = true` to `settings.toml` while Seek is closed. Seek then never checks or
+installs, and the Settings window hides the switch and can't turn it back on.
 
 #### Portable
 
@@ -492,6 +505,23 @@ Skip-list entries:
 - **File names that aren't valid Unicode** (rare, unpaired UTF-16 surrogates) are stored
   approximately, so live updates can miss them until the next full scan.
 - **Duplicates** are matched by name and size, not by content.
+
+### Security: accepted risks
+
+Two known points, deliberately left as they are:
+
+- **The index holds document text unencrypted.** `content.bin` in `%LOCALAPPDATA%\SeekIndex`
+  contains the extracted text of every indexed document, readable by your Windows account like
+  the documents themselves. Encrypting it with a key that same account can use would not stop
+  malware running as you, and disk encryption (BitLocker) already covers a stolen laptop. What is
+  left: text of deleted files stays until the next rescan, and text from network or removable
+  drives ends up on the local disk. Keep confidential folders out of the index (skip list, or
+  *Document contents* off) if that matters.
+- **The program folder is writable by you, and Seek starts via `HKCU\…\Run`.** That is how
+  every per-user install works (`%LOCALAPPDATA%\Seek`, no admin rights needed, which is also what
+  lets Seek update itself). Malware running as you could replace `Seek.exe`, but it could just as
+  well add its own Run entry; this is not a boundary Seek can defend. Updates from the internet
+  are protected by the signature check above.
 
 <p align="center"><sub>&#9670;</sub></p>
 
