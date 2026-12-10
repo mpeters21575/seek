@@ -189,6 +189,34 @@
     countEl.textContent = fmt(total) + (total === 1 ? ' match' : ' matches') + (dupSets ? ` · ${fmt(dupSets)} duplicate ${dupSets === 1 ? 'set' : 'sets'}` : '');
   }
 
+  // Indexer status chip, right of the brand header.
+  function renderIndexer() {
+    const el = $('ix');
+    if (!status) { el.hidden = true; return; }
+    let cls = '', text, tip = '';
+    if (status.scanning) {
+      cls = 'busy';
+      text = status.indexed ? 'Indexing… ' + fmt(status.indexed) + ' items' : 'Indexing…';
+    } else if (status.content_building) {
+      cls = 'busy';
+      text = 'Reading file contents…';
+    } else if (status.watching) {
+      text = 'Index up to date';
+    } else {
+      cls = 'off';
+      text = 'Not watching for changes';
+    }
+    if (!status.scanning) {
+      tip = fmt(status.indexed) + ' items';
+      if (settings && settings.index && settings.index.contents) tip += ' · ' + fmt(status.content_docs) + ' documents';
+      if (status.last_scan_ms) tip += ' · last scan ' + (status.last_scan_ms / 1000).toFixed(1) + ' s';
+    }
+    el.className = 'ix' + (cls ? ' ' + cls : '');
+    $('ix-text').textContent = text;
+    el.title = tip;
+    el.hidden = false;
+  }
+
   function render(resetScroll = true) {
     setCount();
     const indexing = status && status.scanning && status.indexed === 0;
@@ -290,12 +318,11 @@
     return svg;
   }
 
-  // Where the other copies are: shown under the selected row. Double-click opens one.
+  // Where the copies are: always listed under their row. Double-click opens one.
   function copiesEl(h, i) {
     const box = document.createElement('div');
     box.className = 'copies';
     box.dataset.i = i;
-    box.hidden = i !== sel;
     for (const c of h.copies) {
       const line = document.createElement('div');
       line.className = 'copy';
@@ -305,10 +332,6 @@
       box.appendChild(line);
     }
     return box;
-  }
-
-  function showCopies() {
-    for (const c of results.querySelectorAll('.copies')) c.hidden = Number(c.dataset.i) !== sel;
   }
 
   // ── selection & preview pane ──────────────────────────────────
@@ -322,7 +345,6 @@
     sel = i;
     rows[sel]?.classList.add('on');
     rows[sel]?.setAttribute('aria-selected', 'true');
-    showCopies();
     scrollToSel();
     showSelection();
     if (qlOpen) scheduleQuickLook();
@@ -335,7 +357,7 @@
     const prev = row.previousElementSibling;
     (prev && prev.classList.contains('group-head') ? prev : row).scrollIntoView({ block: 'nearest' });
     const next = row.nextElementSibling;
-    if (next && next.classList.contains('copies') && !next.hidden) next.scrollIntoView({ block: 'nearest' });
+    if (next && next.classList.contains('copies')) next.scrollIntoView({ block: 'nearest' });
     row.scrollIntoView({ block: 'nearest' });
   }
 
@@ -574,10 +596,14 @@
     }
   }
 
+  // Macro-enabled, template and slideshow variants are laid out like their base format.
+  const OFFICE_FAMILY = { docm: 'docx', dotx: 'docx', dotm: 'docx', xlsm: 'xlsx', xltx: 'xlsx', xltm: 'xlsx', pptm: 'pptx', ppsx: 'pptx', ppsm: 'pptx', potx: 'pptx', potm: 'pptx' };
+
   // Word / Excel / PowerPoint, from structured blocks. Only text nodes: nothing in a
   // document can add markup to the launcher.
   // `ext` is the layout: docx (pages), xlsx (sheets) or pptx (slides).
   function docView(blocks, ext) {
+    ext = OFFICE_FAMILY[ext] || ext;
     const page = document.createElement('div');
     page.className = 'ql-doc ' + (ext === 'xlsx' ? 'sheet' : ext === 'pptx' ? 'deck' : 'page');
     let box = page; // PowerPoint: blocks of a slide go into that slide's card
@@ -1087,12 +1113,14 @@
     SeekTheme.apply(settings);
     renderBrand();
     renderGroupSwitch();
+    renderIndexer();
     detailCache.clear();
     run();
   });
   listen('seek://status', (e) => {
     const was = status;
     status = e.payload;
+    renderIndexer();
     // First index just finished: show results instead of the "building" message.
     if (was && was.scanning && !status.scanning) run();
     else if (!hits.length) render();
@@ -1103,6 +1131,7 @@
   invoke('get_state').then((s) => {
     settings = s.settings;
     status = s.status;
+    renderIndexer();
     platform = s.platform || platform;
     SeekTheme.apply(settings);
     renderBrand();

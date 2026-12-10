@@ -43,9 +43,9 @@ pub fn heavy_preview(path: &str) -> bool {
     is_document(&ext_upper(&name).to_lowercase())
 }
 
-/// PDF, ODT and every Word, Excel and PowerPoint format, old and new.
+/// PDF, RTF, OpenDocument and every Word, Excel and PowerPoint format, old and new.
 fn is_document(ext_lower: &str) -> bool {
-    matches!(ext_lower, "pdf" | "odt") || crate::office::base_format(ext_lower).is_some() || crate::legacy::format(ext_lower).is_some()
+    matches!(ext_lower, "pdf" | "rtf") || content::office_family(ext_lower).is_some() || crate::legacy::format(ext_lower).is_some()
 }
 
 /// How the launcher lays out an Office document: `docx` (pages), `xlsx` (sheets) or `pptx` (slides).

@@ -106,7 +106,21 @@ const TEXT_EXTS: &[&str] = &[
     "makefile",
     "frd",
 ];
-const DOC_EXTS: &[&str] = &["pdf", "odt"];
+const DOC_EXTS: &[&str] = &["pdf", "rtf"];
+
+/// The format an Office or OpenDocument file really is: macro-enabled, template and
+/// slideshow variants (`.docm`, `.xltx`, `.ppsx`, …) are the same package as the base type.
+pub fn office_family(ext_lower: &str) -> Option<&'static str> {
+    Some(match ext_lower {
+        "docx" | "docm" | "dotx" | "dotm" => "docx",
+        "xlsx" | "xlsm" | "xltx" | "xltm" => "xlsx",
+        "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => "pptx",
+        "odt" | "ott" => "odt",
+        "ods" | "ots" => "ods",
+        "odp" | "otp" => "odp",
+        _ => return None,
+    })
+}
 
 const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_DOC_BYTES: u64 = 40 * 1024 * 1024;
@@ -119,7 +133,7 @@ const MIN_TOKEN: usize = 3;
 const MAX_TOKEN: usize = 40;
 
 pub fn indexable(ext_lower: &str) -> bool {
-    TEXT_EXTS.contains(&ext_lower) || DOC_EXTS.contains(&ext_lower) || crate::office::base_format(ext_lower).is_some() || crate::legacy::format(ext_lower).is_some()
+    TEXT_EXTS.contains(&ext_lower) || DOC_EXTS.contains(&ext_lower) || office_family(ext_lower).is_some() || crate::legacy::format(ext_lower).is_some()
 }
 
 /// Decode bytes as text: UTF-8 (with/without BOM), UTF-16 with BOM, else Windows-1252.
@@ -314,14 +328,16 @@ pub fn pdf_first_pages(path: &Path, pages: u32) -> Option<String> {
 /// Plain text of a document, or `None` if unsupported/unreadable.
 pub fn extract(path: &Path, ext_lower: &str) -> Option<String> {
     let len = std::fs::metadata(path).ok()?.len();
-    let office = crate::office::base_format(ext_lower);
-    match ext_lower {
+    match office_family(ext_lower).unwrap_or(ext_lower) {
         "pdf" if len <= MAX_DOC_BYTES => parse_pdf(&read_capped(path, MAX_DOC_BYTES)?),
-        _ if office == Some("docx") && len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "word/document.xml"),
-        _ if office == Some("pptx") && len <= MAX_DOC_BYTES => zip_xml(path, |n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")),
-        _ if office == Some("xlsx") && len <= MAX_DOC_BYTES => xlsx_text(path, ext_lower),
+        "docx" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "word/document.xml"),
+        "pptx" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")),
+        // Cells are either in the shared-strings table or inline in the sheets (files
+        // written by many tools other than Excel); the structured reader handles both.
+        "xlsx" if len <= MAX_DOC_BYTES => xlsx_text(path, ext_lower),
+        "odt" | "ods" | "odp" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "content.xml"),
+        "rtf" if len <= MAX_DOC_BYTES => Some(rtf_text(&read_capped(path, MAX_DOC_BYTES)?)),
         e if crate::legacy::format(e).is_some() && len <= MAX_DOC_BYTES => crate::legacy::render(path, e).map(|d| d.text()),
-        "odt" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "content.xml"),
         e if TEXT_EXTS.contains(&e) && len <= MAX_TEXT_BYTES => decode_text(&read_capped(path, MAX_TEXT_BYTES)?, false),
         _ => None,
     }
@@ -340,6 +356,153 @@ fn xlsx_text(path: &Path, ext_lower: &str) -> Option<String> {
         }
     }
     Some(text)
+}
+
+/// Readable text of an RTF document: control words and the font, colour, style and
+/// picture tables are dropped; `\par`, `\line`, `\tab`, `\'hh` and `\uN` are kept.
+pub fn rtf_text(raw: &[u8]) -> String {
+    let mut out = String::new();
+    // Per group: (skip this group's text, chars to skip after \uN)
+    let mut stack: Vec<(bool, usize)> = vec![(false, 1)];
+    let mut skip_after_u = 0usize;
+    let mut i = 0;
+    let n = raw.len();
+    while i < n {
+        let skip = stack.last().is_some_and(|s| s.0);
+        match raw[i] {
+            b'{' => {
+                if stack.len() < 256 {
+                    let top = *stack.last().unwrap_or(&(false, 1));
+                    stack.push(top);
+                }
+                i += 1;
+            }
+            b'}' => {
+                if stack.len() > 1 {
+                    stack.pop();
+                }
+                i += 1;
+            }
+            b'\\' => {
+                i += 1;
+                if i >= n {
+                    break;
+                }
+                let c = raw[i];
+                if c.is_ascii_alphabetic() {
+                    let s = i;
+                    while i < n && raw[i].is_ascii_alphabetic() && i - s < 32 {
+                        i += 1;
+                    }
+                    let word = &raw[s..i];
+                    let ns = i;
+                    if i < n && raw[i] == b'-' {
+                        i += 1;
+                    }
+                    while i < n && raw[i].is_ascii_digit() && i - ns < 10 {
+                        i += 1;
+                    }
+                    let arg: Option<i64> = std::str::from_utf8(&raw[ns..i]).ok().and_then(|a| a.parse().ok());
+                    if i < n && raw[i] == b' ' {
+                        i += 1;
+                    }
+                    match word {
+                        b"fonttbl"
+                        | b"colortbl"
+                        | b"stylesheet"
+                        | b"info"
+                        | b"pict"
+                        | b"object"
+                        | b"header"
+                        | b"footer"
+                        | b"headerl"
+                        | b"headerr"
+                        | b"footerl"
+                        | b"footerr"
+                        | b"listtable"
+                        | b"listoverridetable"
+                        | b"rsidtbl"
+                        | b"generator"
+                        | b"xmlnstbl"
+                        | b"themedata"
+                        | b"colorschememapping"
+                        | b"datastore"
+                        | b"latentstyles"
+                        | b"pgdsctbl"
+                        | b"revtbl"
+                        | b"fldinst" => {
+                            if let Some(t) = stack.last_mut() {
+                                t.0 = true;
+                            }
+                        }
+                        b"uc" => {
+                            if let Some(t) = stack.last_mut() {
+                                t.1 = arg.unwrap_or(1).clamp(0, 8) as usize;
+                            }
+                        }
+                        b"u" if !skip => {
+                            let v = arg.unwrap_or(0);
+                            let v = if v < 0 { v + 65536 } else { v };
+                            if let Some(ch) = char::from_u32(v as u32) {
+                                out.push(ch);
+                            }
+                            skip_after_u = stack.last().map_or(1, |t| t.1);
+                        }
+                        b"par" | b"line" | b"row" | b"sect" | b"page" if !skip => out.push('\n'),
+                        b"tab" | b"cell" if !skip => out.push(' '),
+                        _ => {}
+                    }
+                    continue;
+                }
+                match c {
+                    b'*' => {
+                        if let Some(t) = stack.last_mut() {
+                            t.0 = true;
+                        }
+                        i += 1;
+                    }
+                    b'\'' => {
+                        let h = raw.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+                        i += 3;
+                        if skip_after_u > 0 {
+                            skip_after_u -= 1;
+                        } else if let (Some(b), false) = (h, skip) {
+                            // Windows-1252 for the common Western range; other code pages approximate.
+                            out.push(if b < 0x80 { b as char } else { cp1252(b) });
+                        }
+                    }
+                    b'\n' | b'\r' => {
+                        if !skip {
+                            out.push('\n');
+                        }
+                        i += 1;
+                    }
+                    b'~' => {
+                        if !skip {
+                            out.push(' ');
+                        }
+                        i += 1;
+                    }
+                    _ => {
+                        if !skip && matches!(c, b'\\' | b'{' | b'}') {
+                            out.push(c as char);
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            b'\r' | b'\n' => i += 1,
+            b => {
+                i += 1;
+                if skip_after_u > 0 {
+                    skip_after_u -= 1;
+                } else if !skip {
+                    out.push(if b < 0x80 { b as char } else { cp1252(b) });
+                }
+            }
+        }
+    }
+    out
 }
 
 fn zip_xml(path: &Path, want: impl Fn(&str) -> bool) -> Option<String> {
@@ -1074,6 +1237,45 @@ mod tests {
         assert_eq!(decode_text(&[0xFF, 0xFE, b'h', 0, b'i', 0], false).unwrap(), "hi");
         assert!(decode_text(b"a\0b", false).is_none());
         assert_eq!(decode_text("ab\u{e9}".as_bytes().split_last().unwrap().1, true).unwrap(), "ab");
+    }
+
+    #[test]
+    fn office_variants_and_rtf() {
+        assert_eq!(office_family("docm"), Some("docx"));
+        assert_eq!(office_family("ppsx"), Some("pptx"));
+        assert_eq!(office_family("xltx"), Some("xlsx"));
+        assert_eq!(office_family("ods"), Some("ods"));
+        assert_eq!(office_family("doc"), None, "legacy binary Word is not a zip package");
+        assert!(indexable("xlsm") && indexable("rtf") && indexable("odp"));
+
+        let rtf = br#"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}{\colortbl;\red0\green0\blue0;}{\*\generator Writer;}
+\pard Quarterly invoice\par Caf\'e9 \u8211? na\'efve\tab 5\par {\pict\pngblip 89504e47}\cell}"#;
+        let t = rtf_text(rtf);
+        assert!(t.contains("Quarterly invoice\n"), "{t:?}");
+        assert!(t.contains("Café – naïve 5"), "{t:?}");
+        assert!(!t.contains("Arial") && !t.contains("Writer") && !t.contains("89504e47"), "tables and pictures are skipped: {t:?}");
+        // Unbalanced or hostile input stays cheap and does not panic.
+        let deep = "{".repeat(100_000) + "x";
+        assert_eq!(rtf_text(deep.as_bytes()).trim(), "x");
+        let _ = rtf_text(b"\\u\\'zz\\");
+
+        // A sheet with inline strings (no shared-strings table), as written by many non-Excel tools.
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("inline.xlsm");
+        {
+            use std::io::Write;
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+            let o = zip::write::SimpleFileOptions::default();
+            z.start_file("xl/workbook.xml", o).unwrap();
+            z.write_all(br#"<workbook xmlns:r="r"><sheets><sheet name="Stock" sheetId="1" r:id="rId1"/></sheets></workbook>"#).unwrap();
+            z.start_file("xl/_rels/workbook.xml.rels", o).unwrap();
+            z.write_all(br#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#).unwrap();
+            z.start_file("xl/worksheets/sheet1.xml", o).unwrap();
+            z.write_all(br#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Speaker</t></is></c><c r="B1"><v>349</v></c></row></sheetData></worksheet>"#).unwrap();
+            z.finish().unwrap();
+        }
+        let t = extract(&p, "xlsm").unwrap();
+        assert!(t.contains("Speaker") && t.contains("349"), "{t:?}");
     }
 
     #[test]

@@ -1,52 +1,110 @@
-<div align="center">
+<p align="center">
+  <img src="docs/readme/cover.jpg" alt="Seek, issue 0.5, winter 2026. Cover lines: 2 ms median per keystroke, typed live over 109,000 files. It reads inside your documents: PDF, Word, Excel, PowerPoint, code. Nothing leaves your PC: no account, no telemetry. The launcher window shows results for &quot;inv&quot; with a preview of an invoice.">
+</p>
 
-# Seek
+<p align="center"><sub>A SPOTLIGHT-STYLE LAUNCHER FOR WINDOWS 10 AND 11 &nbsp;&middot;&nbsp; WRITTEN IN RUST &nbsp;&middot;&nbsp; FREE AND OPEN SOURCE, MIT</sub></p>
 
-### The missing search engine in Windows — written in Rust
+<br>
 
-Press **Ctrl + Space** anywhere, type three letters, and the file is there.<br>
-Files, folders, apps and the text inside your documents, in milliseconds.
+<p><sub><b>IN THIS ISSUE</b></sub></p>
 
-![Rust](https://img.shields.io/badge/engine-100%25%20Rust-b7410e?logo=rust&logoColor=white)
-![Windows 11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4?logo=windows&logoColor=white)
-![Installer](https://img.shields.io/badge/installer-~3%20MB-2ea043)
-![Offline](https://img.shields.io/badge/data-never%20leaves%20your%20PC-555)
+<table>
+<tr>
+<td width="33%" valign="top">
+<b>01</b> &nbsp;<a href="#the-search-windows-never-shipped">The story</a><br>
+<b>02</b> &nbsp;<a href="#a-look-around">A look around</a><br>
+<b>03</b> &nbsp;<a href="#measured-not-estimated">Measured, not estimated</a>
+</td>
+<td width="33%" valign="top">
+<b>04</b> &nbsp;<a href="#built-to-run-for-weeks">Built to run for weeks</a><br>
+<b>05</b> &nbsp;<a href="#why-it-is-fast">Why it is fast</a><br>
+<b>06</b> &nbsp;<a href="#the-field-guide">The field guide</a>
+</td>
+<td width="33%" valign="top">
+<b>07</b> &nbsp;<a href="#getting-it">Getting it</a><br>
+<b>08</b> &nbsp;<a href="#back-pages">Back pages</a><br>
+<b>09</b> &nbsp;<a href="#contributing">Contributing</a>
+</td>
+</tr>
+</table>
 
-![Seek: results for "inv", duplicates folded into one row, preview pane on the right](docs/screenshots/search.jpg)
+<br>
 
-</div>
+<sub><b>01</b> &nbsp;/&nbsp; THE STORY</sub>
+
+## The search Windows never shipped
+
+*Press Ctrl + Space anywhere, type three letters, and the file is there. Files, folders, apps and the text inside your documents, in milliseconds.*
+
+<a href="docs/promo/seek-promo.mp4"><img src="docs/promo/poster.jpg" width="200" align="right" alt="Watch the 30-second Seek video (with sound)"></a>
 
 On a Mac you press ⌘ Space and your file appears. On Windows the Start-menu search is
 slow, mixes in Bing results and can't find half your files. **Seek** is the
 Spotlight-style launcher Windows never shipped: one hotkey, instant results, a real
 preview, and nothing sent anywhere.
 
-## Highlights
+Every file, folder and app sits in a compact in-memory index, so results update on every
+keystroke in about **2 ms**, and typos are forgiven: `invc` finds *Invoice*. It reads
+inside PDF, Word, Excel, PowerPoint, OpenDocument, RTF, Markdown and about 80 code
+formats, whole documents and not just their names. Press **Space** on a result and Quick
+Look lays out Word, Excel and PowerPoint files with their headings, tables and pictures,
+without Office installed.
 
-| | |
-|---|---|
-| ⚡ **Instant** | Every file, folder and app is held in a compact in-memory index. Results update on every keystroke in about **2 ms**, typos forgiven (`invc` finds *Invoice*). |
-| 📄 **Searches inside documents** | PDF, Word, PowerPoint, Excel, ODT, Markdown and ~80 code formats: whole documents, not just names. |
-| 👁 **Quick Look** | Press **Space** on any result: PDFs, images, video, audio, code, and **Word, Excel and PowerPoint laid out** with headings, tables and pictures. Office does not need to be installed. |
-| 🧩 **Duplicates spotted** | Files with the same name and size fold into one row with a **"3 copies"** badge and every location listed. |
-| 🔎 **Precise when you need it** | `finance inv` searches the folder path too, `invoice .pdf` keeps only PDFs, `docs/rep` searches inside matching folders. |
-| 🔄 **Always current** | A file watcher applies changes in ~250 ms. *Re-index now* re-reads only folders that changed. |
-| 🎨 **Yours** | Dark, light or system theme, any accent colour, three densities, your own logo and company name in the header and tray. |
-| 🔒 **Small and local** | ~3 MB installer, no admin rights, no account, no telemetry. Upgrades install in place. |
+Files with the same name and size fold into one row with a **3 copies** badge and every
+location listed. `finance inv` searches the folder path too, `invoice .pdf` keeps only
+PDFs, `docs/rep` searches inside matching folders. A file watcher applies changes in about
+250 ms. Dark, light or system theme, any accent colour, three densities, your own logo and
+company name.
 
-| Quick Look (Space) | Actions (Shift + F10, right-click) |
-|---|---|
-| ![Quick Look showing a Word document with its headings, table and bullets](docs/screenshots/quick-look.jpg) | ![Actions menu with results grouped by type](docs/screenshots/actions.jpg) |
+The installer is about **3 MB**, needs no admin rights, no account and sends no telemetry.
+Upgrades install in place.
 
-| Light theme | Settings |
-|---|---|
-| ![Light theme: "invoice" with a duplicate set expanded](docs/screenshots/light.jpg) | ![Settings: hotkey, behaviour, what to index, look and feel, branding](docs/screenshots/settings.jpg) |
+<sub>&#9654; <a href="docs/promo/seek-promo.mp4">Watch the 30-second film</a>, with sound.</sub>
 
-*Screenshots use the built-in sample data: open `crates/seek-app/ui/index.html` in a browser.*
+<br clear="right">
 
-## Benchmarks
+<p align="center"><sub>&#9670;</sub></p>
 
-Measured, not estimated. Every number below comes from `crates/seek-core/examples/bench.rs`
+<sub><b>02</b> &nbsp;/&nbsp; PORTFOLIO</sub>
+
+## A look around
+
+*Four rooms of the same small app. All screenshots use the built-in sample data.*
+
+<p align="center">
+  <img src="docs/screenshots/quick-look.jpg" alt="Quick Look showing a Word document with its headings, table and bullets">
+</p>
+
+<sub><b>QUICK LOOK.</b> Press Space on any result. A Word document, laid out by Seek itself: headings, a table, bullets.</sub>
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/screenshots/actions.jpg" alt="Actions menu with results grouped by type"><br>
+<sub><b>ACTIONS.</b> Shift + F10 or right-click; here with results grouped by type.</sub>
+</td>
+<td width="50%" valign="top">
+<img src="docs/screenshots/light.jpg" alt="Light theme: &quot;invoice&quot; with a duplicate set expanded"><br>
+<sub><b>DAYLIGHT.</b> The light theme, with a duplicate set opened to show every copy.</sub>
+</td>
+</tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/settings.jpg" alt="Settings: hotkey, behaviour, what to index, look and feel, branding">
+</p>
+
+<sub><b>SETTINGS.</b> Hotkey, behaviour, what to index, look and feel, and your own branding. Saved the moment you change them.</sub>
+
+<sub>To see the sample data yourself, open <code>crates/seek-app/ui/index.html</code> in a browser.</sub>
+
+<p align="center"><sub>&#9670;</sub></p>
+
+<sub><b>03</b> &nbsp;/&nbsp; THE NUMBERS</sub>
+
+## Measured, not estimated
+
+Every number below comes from `crates/seek-core/examples/bench.rs`
 or `soak.rs`, and says which machine it ran on. **None of it was measured on Windows yet.**
 Run it on your own folders:
 
@@ -55,7 +113,7 @@ cargo run --release -p seek-core --example bench -- C:\Users\you
 cargo run --release -p seek-core --example soak  -- C:\Users\you
 ```
 
-### At a glance
+#### At a glance
 
 | | |
 |---|---|
@@ -67,7 +125,7 @@ cargo run --release -p seek-core --example soak  -- C:\Users\you
 | Load the saved index | **6 ms** for 110k entries, **60 ms** for 1.1M (4-core container); 13 ms for 1M on the M5 |
 | *Re-index now* when nothing changed (110k entries) | **10 ms** instead of a 43 ms full walk |
 
-### Typing, 1.1 million entries, 4 cores
+#### Typing, 1.1 million entries, 4 cores
 
 The `/usr` tree of a Linux container indexed 10 times over (1,100,720 entries), so the
 match counts are large. "fresh" scans every entry, "refine" only re-checks what the
@@ -84,7 +142,7 @@ previous keystroke matched.
 | `m` → `main` | fresh, then refine | 10.2 → 3.6 ms | 376,050 → 44,670 |
 | `r` → `readme` | fresh, then refine | 12.5 → 1.1 ms | 469,180 → 2,770 |
 
-### Worst case: every query from scratch
+#### Worst case: every query from scratch
 
 No refinement, 20 runs each, 4-core Linux container.
 
@@ -102,7 +160,7 @@ One-letter queries over a million entries are the slowest case (~16 ms on 4 core
 UI only shows the top 100, and the next keystroke cancels the search still running.
 More cores scale this down: the M5 does the same work in at most 6.5 ms.
 
-### Soak: weeks of use, compressed
+#### Soak: weeks of use, compressed
 
 `soak.rs` indexes 109k files with the text of 50k documents, then types 20,000 queries
 letter by letter while creating, renaming and deleting files the whole time.
@@ -114,9 +172,20 @@ letter by letter while creating, renaming and deleting files the whole time.
 | Engine data (name index + document index) | 62 MB |
 | Before the fixes in 0.5.0 | 860 MB at start growing to 2.2 GB; worst query 230 ms |
 
+<p align="center"><sub>&#9670;</sub></p>
+
+<sub><b>04</b> &nbsp;/&nbsp; ENGINEERING</sub>
+
 ## Built to run for weeks
 
-Seek sits in the tray all day, so stability got the same attention as speed:
+*Seek sits in the tray all day, so stability got the same attention as speed.*
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/quote-hostile-dark.svg">
+    <img src="docs/readme/quote-hostile-light.svg" width="760" alt="A 1 MB PDF that inflates to 200 MB is a test case, not a crash.">
+  </picture>
+</p>
 
 - **Hostile files can't take it down.** PDFs are pre-scanned for absurd nesting and
   decompression bombs before the parser sees them (both would abort the process, which
@@ -140,119 +209,18 @@ Seek sits in the tray all day, so stability got the same attention as speed:
   Quick Look. Destructive actions accept only full item paths, never a drive root or a
   wildcard, and deleting on a drive without a Recycle Bin asks first.
 
-## How it's built
+<p align="center"><sub>&#9670;</sub></p>
 
-```
-crates/seek-core   the engine, 100% Rust: index, matcher, walker, watcher,
-                   document index, PDF/Office readers, previews (49 tests)
-crates/seek-app    Tauri 2 shell: windows, global hotkey, tray, installer hooks;
-                   ui/ is plain HTML/CSS/JS, no framework, no build step
-```
-
-All indexing, matching and file parsing is Rust. The window is a WebView2 page
-(preinstalled on Windows 11) that renders at most 100 rows.
-
-## Keys
-
-| Key | Action |
-|---|---|
-| ↑ / ↓, PgUp / PgDn | Move through results. The right pane previews the selection. |
-| ↵ | Open |
-| Shift + ↵ | Open with… (choose the app) |
-| Ctrl + ↵ | Reveal in Explorer |
-| Alt + C | Copy path |
-| F2 | Rename |
-| Del | Move to the Recycle Bin (after moving with ↑/↓; while typing, Del edits the text). Asks first. |
-| Shift + F10, Menu key, right-click | All actions for the selected result |
-| Space | **Quick Look**: opens the selected result full-size, the first one included, no arrow keys needed. ↑/↓ moves to the next file, PgUp/PgDn scrolls, Space or Esc closes. Typing a letter goes back to the search; if Quick Look was opened while typing, the space is kept, so `finance inv` still types normally. Shift + Space always types a space. |
-| Ctrl + G | Group results: None · Folder · Type · Size (also the switch at the right of the scope row) |
-| Tab / Shift + Tab | Next / previous scope (All · Files · Folders · Apps · Recent) |
-| Esc | Clear the query; press again to hide |
-| Ctrl + , | Settings |
-
-Results have file-type icons ([Phosphor](https://phosphoricons.com), MIT): PDF, Word,
-Excel, PowerPoint, images, video, audio, archives and the common code formats each get their
-own icon and a muted colour. They are one inline SVG sprite, so a row's icon is a single
-cloned `<use>` element: no image loading, nothing extra per keystroke.
-
-The preview pane shows the full path of the selection under its details, and images, the first lines of text and code files, the text of
-PDF (first pages, so large PDFs show quickly), Word, Excel and PowerPoint files (also the
-97–2003 `.doc`, `.xls` and `.ppt`, and macro-enabled files and templates), and a folder's
-contents. Anything else gets a badge with its type.
-
-Quick Look shows the whole file:
-- Text and code files up to 1 MB.
-- PDF pages, using the web view's built-in PDF viewer.
-- Images, video and audio, played by the web view.
-- **Word, Excel and PowerPoint laid out**: headings, bold/italic/underline, bullet lists,
-  tables and pictures; every sheet as a grid with column letters (dates and percentages as
-  Excel shows them); every slide as a card. Macro-enabled files, templates and slide shows
-  (`.docm`, `.xlsm`, `.pptm`, `.dotx`, `.xltx`, `.ppsx`, …) too. Seek reads the files itself,
-  so Office doesn't need to be installed.
-- The 97–2003 formats (`.doc`, `.xls`, `.ppt`): their text, tables, sheets and slides,
-  without formatting or pictures.
-- The text of ODT files.
-- A folder's contents with sizes.
-
-The web view may only load the file you are looking at, nothing else on disk.
-
-Grouping by size puts the largest files first; folder and type groups are ordered by their best match.
-
-## Install on Windows
-
-### Installer (recommended)
-
-Download `Seek_0.5.1_x64-setup.exe` (from the GitHub release, or `dist/` after a build) and run it.
-
-- It installs for your user only, with no admin rights, to `%LOCALAPPDATA%\Seek`.
-- **Upgrading:** run the new installer over an existing Seek. It closes Seek, replaces the
-  program in place and starts it again, without asking anything: no uninstall step, settings,
-  history, index, shortcuts and the start-up choice are kept. Installing an *older* version
-  over a newer one still shows the full installer (so nothing is downgraded by accident).
-- It adds a Start-menu entry and starts Seek at login, hidden in the tray, so
-  **Ctrl + Space** works right away. Turn this off with **Start with Windows** in
-  Settings (or in *Task Manager → Startup apps*; Settings shows either change).
-  Updating Seek keeps your choice.
-- WebView2 is part of Windows 11. On older systems the installer downloads it silently.
-- Uninstall from *Settings → Apps*. Tick *Delete the application data* to also remove
-  settings, history and the index caches.
-
-The installer is unsigned, so Windows shows *Unknown publisher* and SmartScreen warns on
-first run: choose *More info → Run anyway*. Only a code-signing certificate removes this.
-
-### Portable
-
-Unzip `Seek-windows-x64.zip` anywhere, keep `Seek.exe` and `WebView2Loader.dll` together,
-and run `Seek.exe`. For auto-start, put a shortcut with the argument `--hidden` in
-`shell:startup`.
-
-### Build the installer from macOS
-
-```bash
-brew install rustup mingw-w64 nsis
-rustup target add x86_64-pc-windows-gnu
-cargo install tauri-cli --version "^2"
-./scripts/build-windows.sh      # → dist/Seek_0.5.1_x64-setup.exe + dist/Seek-windows-x64.zip
-```
-
-The script sets a UTF-8 locale: Homebrew's `makensis` crashes (`std::bad_alloc`) without one.
-
-### Build on Windows (MSVC)
-
-```powershell
-winget install Rustlang.Rustup
-winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
-cargo install tauri-cli --version "^2"
-cd crates\seek-app
-cargo tauri build          # → target\release\bundle\nsis\Seek_0.5.1_x64-setup.exe
-```
-
-The MSVC build links the WebView2 loader statically, so it needs no DLL.
-
-For development: `cargo run -p seek`. To check the code: `cargo test --workspace`. For the
-benchmark: `cargo run --release -p seek-core --example bench -- C:\Users\you`.
+<sub><b>05</b> &nbsp;/&nbsp; UNDER THE HOOD</sub>
 
 ## Why it is fast
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/quote-bitmask-dark.svg">
+    <img src="docs/readme/quote-bitmask-light.svg" width="760" alt="One AND instruction rejects any name that lacks a letter of the query.">
+  </picture>
+</p>
 
 Search is a scan over a compact in-memory index. Each step is cheaper than the next,
 so most entries are rejected almost for free.
@@ -288,7 +256,7 @@ so most entries are rejected almost for free.
    just a show and focus. Results are capped at 100 rows. Previews load once arrow-key
    repeats settle (45 ms) and are cached.
 
-Numbers for all of this are in [Benchmarks](#benchmarks).
+Numbers for all of this are in [Measured, not estimated](#measured-not-estimated).
 
 ### Accuracy and ranking
 
@@ -317,15 +285,150 @@ Numbers for all of this are in [Benchmarks](#benchmarks).
   - Microsoft Store apps come from `Get-StartApps` in the background and launch through
     `shell:AppsFolder`.
 - **Search inside documents.**
-  - An inverted word index over PDF, Word, Excel and PowerPoint (also 97–2003 and
-    macro-enabled files), ODT, Markdown, text and about
+  - An inverted word index over PDF, Word, Excel and PowerPoint (also 97–2003 and macro/template files), OpenDocument, RTF, Markdown, text and about
     80 code formats.
   - camelCase is split: `InvoiceService` matches "service".
   - Extraction results are cached by modified time, so only changed files are re-read.
   - Whole documents are indexed (up to 60,000 distinct words each, enough for a book).
   - Malformed PDFs are skipped.
 
-## Where things live
+### How it's built
+
+```
+crates/seek-core   the engine, 100% Rust: index, matcher, walker, watcher,
+                   document index, PDF/Office readers, previews (50 tests)
+crates/seek-app    Tauri 2 shell: windows, global hotkey, tray, installer hooks;
+                   ui/ is plain HTML/CSS/JS, no framework, no build step
+```
+
+All indexing, matching and file parsing is Rust. The window is a WebView2 page
+(preinstalled on Windows 11) that renders at most 100 rows.
+
+<p align="center"><sub>&#9670;</sub></p>
+
+<sub><b>06</b> &nbsp;/&nbsp; REFERENCE</sub>
+
+## The field guide
+
+*Every key, and what the preview shows.*
+
+| Key | Action |
+|---|---|
+| ↑ / ↓, PgUp / PgDn | Move through results. The right pane previews the selection. |
+| ↵ | Open |
+| Shift + ↵ | Open with… (choose the app) |
+| Ctrl + ↵ | Reveal in Explorer |
+| Alt + C | Copy path |
+| F2 | Rename |
+| Del | Move to the Recycle Bin (after moving with ↑/↓; while typing, Del edits the text). Asks first. |
+| Shift + F10, Menu key, right-click | All actions for the selected result |
+| Space | **Quick Look**: opens the selected result full-size, the first one included, no arrow keys needed. ↑/↓ moves to the next file, PgUp/PgDn scrolls, Space or Esc closes. Typing a letter goes back to the search; if Quick Look was opened while typing, the space is kept, so `finance inv` still types normally. Shift + Space always types a space. |
+| Ctrl + G | Group results: None · Folder · Type · Size (also the switch at the right of the scope row) |
+| Tab / Shift + Tab | Next / previous scope (All · Files · Folders · Apps · Recent) |
+| Esc | Clear the query; press again to hide |
+| Ctrl + , | Settings |
+
+Results have file-type icons ([Phosphor](https://phosphoricons.com), MIT): PDF, Word,
+Excel, PowerPoint, images, video, audio, archives and the common code formats each get their
+own icon and a muted colour. They are one inline SVG sprite, so a row's icon is a single
+cloned `<use>` element: no image loading, nothing extra per keystroke.
+
+The preview pane shows the full path of the selection under its details, and images, the first lines of text and code files, the text of
+PDF (first pages, so large PDFs show quickly), Word, Excel and PowerPoint files (also the
+97–2003 `.doc`, `.xls` and `.ppt`, and macro-enabled files and templates), and a folder's
+contents. Anything else gets a badge with its type.
+
+Quick Look shows the whole file:
+- Text and code files up to 1 MB.
+- PDF pages, using the web view's built-in PDF viewer.
+- Images, video and audio, played by the web view.
+- **Word, Excel and PowerPoint laid out**: headings, bold/italic/underline, bullet lists,
+  tables and pictures; every sheet as a grid with column letters (dates and percentages as
+  Excel shows them); every slide as a card.
+  Seek reads the files itself, so Office doesn't need to be installed.
+- Macro-enabled, template and slideshow files (`.docm`, `.dotx`, `.xlsm`, `.xltx`, `.pptm`,
+  `.ppsx`, `.potx`…) are laid out the same way.
+- The text of OpenDocument (`.odt`, `.ods`, `.odp`) and RTF files.
+- The 97–2003 formats (`.doc`, `.xls`, `.ppt`): their text, tables, sheets and slides,
+  without formatting or pictures.
+- A folder's contents with sizes.
+
+The web view may only load the file you are looking at, nothing else on disk.
+
+Grouping by size puts the largest files first; folder and type groups are ordered by their best match.
+
+<p align="center"><sub>&#9670;</sub></p>
+
+<sub><b>07</b> &nbsp;/&nbsp; SERVICE</sub>
+
+## Getting it
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/quote-local-dark.svg">
+    <img src="docs/readme/quote-local-light.svg" width="760" alt="No account, no telemetry, no admin rights. Nothing leaves your PC.">
+  </picture>
+</p>
+
+#### Installer (recommended)
+
+Download `Seek_0.5.1_x64-setup.exe` (from the GitHub release, or `dist/` after a build) and run it.
+
+- It installs for your user only, with no admin rights, to `%LOCALAPPDATA%\Seek`.
+- **Upgrading:** run the new installer over an existing Seek. It closes Seek, replaces the
+  program in place and starts it again, without asking anything: no uninstall step, settings,
+  history, index, shortcuts and the start-up choice are kept. Installing an *older* version
+  over a newer one still shows the full installer (so nothing is downgraded by accident).
+- It adds a Start-menu entry and starts Seek at login, hidden in the tray, so
+  **Ctrl + Space** works right away. Turn this off with **Start with Windows** in
+  Settings (or in *Task Manager → Startup apps*; Settings shows either change).
+  Updating Seek keeps your choice.
+- WebView2 is part of Windows 11. On older systems the installer downloads it silently.
+- Uninstall from *Settings → Apps*. Tick *Delete the application data* to also remove
+  settings, history and the index caches.
+
+The installer is unsigned, so Windows shows *Unknown publisher* and SmartScreen warns on
+first run: choose *More info → Run anyway*. Only a code-signing certificate removes this.
+
+#### Portable
+
+Unzip `Seek-windows-x64.zip` anywhere, keep `Seek.exe` and `WebView2Loader.dll` together,
+and run `Seek.exe`. For auto-start, put a shortcut with the argument `--hidden` in
+`shell:startup`.
+
+#### Build the installer from macOS
+
+```bash
+brew install rustup mingw-w64 nsis
+rustup target add x86_64-pc-windows-gnu
+cargo install tauri-cli --version "^2"
+./scripts/build-windows.sh      # → dist/Seek_0.5.1_x64-setup.exe + dist/Seek-windows-x64.zip
+```
+
+The script sets a UTF-8 locale: Homebrew's `makensis` crashes (`std::bad_alloc`) without one.
+
+#### Build on Windows (MSVC)
+
+```powershell
+winget install Rustlang.Rustup
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
+cargo install tauri-cli --version "^2"
+cd crates\seek-app
+cargo tauri build          # → target\release\bundle\nsis\Seek_0.5.1_x64-setup.exe
+```
+
+The MSVC build links the WebView2 loader statically, so it needs no DLL.
+
+For development: `cargo run -p seek`. To check the code: `cargo test --workspace`. For the
+benchmark: `cargo run --release -p seek-core --example bench -- C:\Users\you`.
+
+<p align="center"><sub>&#9670;</sub></p>
+
+<sub><b>08</b> &nbsp;/&nbsp; BACK PAGES</sub>
+
+## Back pages
+
+### Where things live
 
 | | |
 |---|---|
@@ -352,8 +455,10 @@ Skip-list entries:
 - `~/AppData/Local/Temp` skips that one folder.
 - `*.tmp` is a wildcard on names.
 
-## Known limits
+### Known limits
 
+- **Old Office formats** (`.doc`, `.xls`, `.ppt`, Office 97–2003) are shown and searched as
+  text and tables only, without formatting or pictures.
 - **Reading the NTFS Master File Table** (how *Everything* indexes a drive in about a second)
   needs administrator rights, so Seek uses the directory walker. A small elevated helper
   service would be the next step if first-run time on big drives matters.
@@ -364,6 +469,10 @@ Skip-list entries:
 - **File names that aren't valid Unicode** (rare, unpaired UTF-16 surrogates) are stored
   approximately, so live updates can miss them until the next full scan.
 - **Duplicates** are matched by name and size, not by content.
+
+<p align="center"><sub>&#9670;</sub></p>
+
+<sub><b>09</b> &nbsp;/&nbsp; LETTERS</sub>
 
 ## Contributing
 

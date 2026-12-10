@@ -143,11 +143,15 @@ fn open_settings_window(app: &AppHandle) {
         .inner_size(1280.0, 800.0)
         .min_inner_size(1080.0, 720.0)
         .center()
-        .theme(Some(tauri::Theme::Dark))
         .background_color(tauri::window::Color(0x12, 0x11, 0x0f, 0xff))
         .build();
     match built {
         Ok(w) => {
+            // Dark title bar for the (always dark) settings page. Set it on the native window
+            // only: the builder's `.theme()` also sets WebView2's profile-wide
+            // PreferredColorScheme, which every webview shares, so the launcher's
+            // "Follow system" theme would be stuck on dark once Settings had been opened.
+            let _ = w.set_theme(Some(tauri::Theme::Dark));
             if let Some(icon) = custom_icon(app) {
                 let _ = w.set_icon(icon);
             }
@@ -164,7 +168,76 @@ fn custom_icon(app: &AppHandle) -> Option<tauri::image::Image<'static>> {
     if path.is_empty() {
         return None;
     }
-    tauri::image::Image::from_path(&path).map_err(|e| log::warn!("icon {path}: {e}")).ok()
+    load_icon(std::path::Path::new(&path)).map_err(|e| log::warn!("icon {path}: {e}")).ok()
+}
+
+/// Reads a PNG or ICO as RGBA. An ICO may hold its pictures as PNGs in any colour type
+/// (RGB, palette, grey); Tauri's decoder only takes RGBA ones, so PNG pictures are decoded
+/// here and only BMP-based ICOs are left to Tauri. Of an ICO's pictures the largest is used.
+fn load_icon(path: &std::path::Path) -> Result<tauri::image::Image<'static>, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let (w, h, rgba) = decode_icon(&bytes)
+        .map_err(|e| e.to_string())?
+        .map_or_else(|| tauri::image::Image::from_bytes(&bytes).map(|i| (i.width(), i.height(), i.rgba().to_vec())).map_err(|e| e.to_string()), Ok)?;
+    Ok(tauri::image::Image::new_owned(rgba, w, h))
+}
+
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// Larger pictures are refused: an icon never needs them, and they would only cost memory.
+const MAX_ICON_SIDE: u32 = 1024;
+
+/// `Ok(None)`: an ICO whose largest picture is a BMP (Tauri handles those).
+fn decode_icon(bytes: &[u8]) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    if bytes.starts_with(PNG_SIGNATURE) {
+        return decode_png(bytes).map(Some);
+    }
+    if bytes.len() < 6 || bytes[..4] != [0, 0, 1, 0] {
+        return Err("not a PNG or ICO file".into());
+    }
+    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    let side = |b: u8| if b == 0 { 256 } else { b as u32 };
+    let best = (0..count)
+        .filter_map(|i| bytes.get(6 + i * 16..6 + i * 16 + 16))
+        .map(|e| {
+            let len = u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as usize;
+            let at = u32::from_le_bytes([e[12], e[13], e[14], e[15]]) as usize;
+            (side(e[0]) * side(e[1]), at, len)
+        })
+        .filter(|&(_, at, len)| at.checked_add(len).is_some_and(|end| end <= bytes.len()))
+        .max_by_key(|&(area, ..)| area)
+        .ok_or("the ICO file holds no pictures")?;
+    let data = &bytes[best.1..best.1 + best.2];
+    if data.starts_with(PNG_SIGNATURE) {
+        decode_png(data).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Any PNG (grey, palette, RGB, with or without alpha, 1–16 bits) as 8-bit RGBA.
+fn decode_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(data));
+    dec.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = dec.read_info().map_err(|e| e.to_string())?;
+    let (w, h) = (reader.info().width, reader.info().height);
+    if w == 0 || h == 0 || w > MAX_ICON_SIDE || h > MAX_ICON_SIDE {
+        return Err(format!("the picture is {w}×{h}; use one of at most {MAX_ICON_SIDE}×{MAX_ICON_SIDE}"));
+    }
+    let mut buf = vec![0; reader.output_buffer_size().ok_or("picture too large")?];
+    let frame = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    buf.truncate(frame.buffer_size());
+    let px = (w * h) as usize;
+    let rgba = match frame.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return Err("unexpected palette picture".into()),
+    };
+    if rgba.len() != px * 4 {
+        return Err("the picture is damaged".into());
+    }
+    Ok((w, h, rgba))
 }
 
 /// Put the chosen icon (or Seek's own) on the tray and every open window.
@@ -447,7 +520,8 @@ async fn pick_icon(app: AppHandle, state: State<'_, AppState>) -> Result<Option<
         .await
         .map_err(|e| e.to_string())?;
     let Some(src) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
-    tauri::image::Image::from_path(&src).map_err(|e| format!("This file can't be used as an icon: {e}"))?;
+    let check = src.clone();
+    tauri::async_runtime::spawn_blocking(move || load_icon(&check)).await.map_err(|e| e.to_string())?.map_err(|e| format!("This file can't be used as an icon: {e}"))?;
     let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // A new name each time, so a window that cached the old file picks up the new one.
@@ -720,4 +794,72 @@ fn main() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::decode_icon;
+
+    fn png(color: png::ColorType, w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(color);
+        enc.set_depth(png::BitDepth::Eight);
+        let per = match color {
+            png::ColorType::Grayscale | png::ColorType::Indexed => 1,
+            png::ColorType::GrayscaleAlpha => 2,
+            png::ColorType::Rgb => 3,
+            png::ColorType::Rgba => 4,
+        };
+        if color == png::ColorType::Indexed {
+            enc.set_palette(vec![200, 10, 20, 0, 0, 255]);
+        }
+        let mut wr = enc.write_header().unwrap();
+        wr.write_image_data(&vec![1; (w * h * per) as usize]).unwrap();
+        wr.finish().unwrap();
+        out
+    }
+
+    /// An ICO holding the given pictures, each `(side, data)`.
+    fn ico(pics: &[(u8, Vec<u8>)]) -> Vec<u8> {
+        let mut out = vec![0, 0, 1, 0, pics.len() as u8, 0];
+        let mut at = 6 + 16 * pics.len();
+        for (side, data) in pics {
+            out.extend([*side, *side, 0, 0, 1, 0, 32, 0]);
+            out.extend((data.len() as u32).to_le_bytes());
+            out.extend((at as u32).to_le_bytes());
+            at += data.len();
+        }
+        for (_, data) in pics {
+            out.extend(data);
+        }
+        out
+    }
+
+    #[test]
+    fn ico_with_non_rgba_pngs_decodes() {
+        for color in [png::ColorType::Rgb, png::ColorType::Indexed, png::ColorType::Grayscale, png::ColorType::GrayscaleAlpha, png::ColorType::Rgba] {
+            let file = ico(&[(16, png(color, 16, 16)), (48, png(color, 48, 48))]);
+            let (w, h, rgba) = decode_icon(&file).unwrap_or_else(|e| panic!("{color:?}: {e}")).expect("PNG picture");
+            assert_eq!((w, h), (48, 48), "{color:?}: the largest picture is used");
+            assert_eq!(rgba.len(), 48 * 48 * 4);
+            if color == png::ColorType::Indexed {
+                assert_eq!(&rgba[..4], &[0, 0, 255, 255], "palette entry 1");
+            }
+        }
+        let (w, _, _) = decode_icon(&png(png::ColorType::Rgb, 32, 32)).unwrap().unwrap();
+        assert_eq!(w, 32, "a plain PNG works too");
+    }
+
+    #[test]
+    fn bad_icons_are_refused_not_panicking() {
+        assert!(decode_icon(b"hello").is_err());
+        assert!(decode_icon(&[0, 0, 1, 0, 0, 0]).is_err(), "no pictures");
+        let mut broken = ico(&[(16, png(png::ColorType::Rgb, 16, 16))]);
+        broken.truncate(40);
+        assert!(decode_icon(&broken).is_err(), "picture runs past the end");
+        assert!(decode_icon(&png(png::ColorType::Rgb, 2000, 1)).is_err(), "too large");
+        // A BMP picture is left to Tauri.
+        assert!(decode_icon(&ico(&[(16, vec![40, 0, 0, 0])])).unwrap().is_none());
+    }
 }
