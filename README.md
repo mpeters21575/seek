@@ -36,7 +36,9 @@
 
 *Press Ctrl + Space anywhere, type three letters, and the file is there. Files, folders, apps and the text inside your documents, in milliseconds.*
 
-<a href="https://github.com/user-attachments/assets/41607ebe-ede8-422e-a77f-864719df5131"><img src="docs/promo/poster.jpg" width="200" align="right" alt="Watch the 38-second Seek video (with sound)"></a>
+<sub>&#9654; The 38-second film, with sound:</sub>
+
+https://github.com/user-attachments/assets/41607ebe-ede8-422e-a77f-864719df5131
 
 On a Mac you press ⌘ Space and your file appears. On Windows the Start-menu search is
 slow, mixes in Bing results and can't find half your files. **Seek** is the
@@ -58,12 +60,6 @@ company name.
 
 The installer is about **3 MB**, needs no admin rights, no account and sends no telemetry.
 Upgrades install in place.
-
-<br clear="right">
-
-<sub>&#9654; The 38-second film, with sound:</sub>
-
-https://github.com/user-attachments/assets/41607ebe-ede8-422e-a77f-864719df5131
 
 <p align="center"><sub>&#9670;</sub></p>
 
