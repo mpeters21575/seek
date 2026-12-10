@@ -37,13 +37,18 @@ can't find half your files. Seek fixes that: press **Ctrl + Space** anywhere and
 | F2 | Rename |
 | Del | Move to the Recycle Bin (after moving with ↑/↓; while typing, Del edits the text). Asks first. |
 | Shift + F10, Menu key, right-click | All actions for the selected result |
-| Space | **Quick Look**: after moving with ↑/↓, Space opens the selected file full-size. ↑/↓ moves to the next file, PgUp/PgDn scrolls, Space or Esc closes. Any letter you type goes back to the search, and Shift + Space always types a space. |
+| Space | **Quick Look**: opens the selected result full-size, the first one included, no arrow keys needed. ↑/↓ moves to the next file, PgUp/PgDn scrolls, Space or Esc closes. Typing a letter goes back to the search; if Quick Look was opened while typing, the space is kept, so `finance inv` still types normally. Shift + Space always types a space. |
 | Ctrl + G | Group results: None · Folder · Type · Size (also the switch at the right of the scope row) |
 | Tab / Shift + Tab | Next / previous scope (All · Files · Folders · Apps · Recent) |
 | Esc | Clear the query; press again to hide |
 | Ctrl + , | Settings |
 
-The preview pane shows images, the first lines of text and code files, the text of
+Results have file-type icons ([Phosphor](https://phosphoricons.com), MIT): PDF, Word,
+Excel, PowerPoint, images, video, audio, archives and the common code formats each get their
+own icon and a muted colour. They are one inline SVG sprite, so a row's icon is a single
+cloned `<use>` element: no image loading, nothing extra per keystroke.
+
+The preview pane shows the full path of the selection under its details, and images, the first lines of text and code files, the text of
 PDF (first pages, so large PDFs show quickly), DOCX, PPTX and XLSX files, and a folder's
 contents. Anything else gets a badge with its type.
 
@@ -65,9 +70,13 @@ Grouping by size puts the largest files first; folder and type groups are ordere
 
 ### Installer (recommended)
 
-Download `Seek_0.3.0_x64-setup.exe` (from the GitHub release, or `dist/` after a build) and run it.
+Download `Seek_0.4.0_x64-setup.exe` (from the GitHub release, or `dist/` after a build) and run it.
 
 - It installs for your user only, with no admin rights, to `%LOCALAPPDATA%\Seek`.
+- **Upgrading:** run the new installer over an existing Seek. It closes Seek, replaces the
+  program in place and starts it again, without asking anything: no uninstall step, settings,
+  history, index, shortcuts and the start-up choice are kept. Installing an *older* version
+  over a newer one still shows the full installer (so nothing is downgraded by accident).
 - It adds a Start-menu entry and starts Seek at login, hidden in the tray, so
   **Ctrl + Space** works right away. Turn this off with **Start with Windows** in
   Settings (or in *Task Manager → Startup apps*; Settings shows either change).
@@ -76,8 +85,8 @@ Download `Seek_0.3.0_x64-setup.exe` (from the GitHub release, or `dist/` after a
 - Uninstall from *Settings → Apps*. Tick *Delete the application data* to also remove
   settings, history and the index caches.
 
-The installer is unsigned, so SmartScreen warns on first run: choose
-*More info → Run anyway*.
+The installer is unsigned, so Windows shows *Unknown publisher* and SmartScreen warns on
+first run: choose *More info → Run anyway*. Only a code-signing certificate removes this.
 
 ### Portable
 
@@ -91,7 +100,7 @@ and run `Seek.exe`. For auto-start, put a shortcut with the argument `--hidden` 
 brew install rustup mingw-w64 nsis
 rustup target add x86_64-pc-windows-gnu
 cargo install tauri-cli --version "^2"
-./scripts/build-windows.sh      # → dist/Seek_0.3.0_x64-setup.exe + dist/Seek-windows-x64.zip
+./scripts/build-windows.sh      # → dist/Seek_0.4.0_x64-setup.exe + dist/Seek-windows-x64.zip
 ```
 
 The script sets a UTF-8 locale: Homebrew's `makensis` crashes (`std::bad_alloc`) without one.
@@ -103,7 +112,7 @@ winget install Rustlang.Rustup
 winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
 cargo install tauri-cli --version "^2"
 cd crates\seek-app
-cargo tauri build          # → target\release\bundle\nsis\Seek_0.3.0_x64-setup.exe
+cargo tauri build          # → target\release\bundle\nsis\Seek_0.4.0_x64-setup.exe
 ```
 
 The MSVC build links the WebView2 loader statically, so it needs no DLL.
@@ -134,10 +143,16 @@ so most entries are rejected almost for free.
 6. **Fast scanning on Windows.** `FindFirstFileExW` with `FindExInfoBasic` and
    `FIND_FIRST_EX_LARGE_FETCH` returns names, attributes and modified dates in bulk,
    without a `stat` per file. Every folder is listed on its own worker thread.
-7. **Live updates.** The `ReadDirectoryChangesW` watcher (via `notify`) applies creates,
+7. **Quick re-index.** Adding, removing or renaming an entry changes its folder's modified
+   time on NTFS and ReFS. *Re-index now* reads each folder's own time (`GetFileAttributesExW`,
+   no handle, no listing) and lists only folders whose time changed; the rest is copied from
+   the index. No hashing: that would read every byte of every file. Not seen this way: a file
+   whose contents changed while Seek wasn't running keeps its old size and date until the next
+   full scan (at every start-up, or *Full rebuild*). FAT/exFAT drives always get a full walk.
+8. **Live updates.** The `ReadDirectoryChangesW` watcher (via `notify`) applies creates,
    deletes and renames within about 250 ms. It re-checks each path against the disk, so
    missed or duplicated events can't corrupt the index.
-8. **The UI stays out of the way.** The window stays alive while hidden, so summoning it is
+9. **The UI stays out of the way.** The window stays alive while hidden, so summoning it is
    just a show and focus. Results are capped at 100 rows. Previews load once arrow-key
    repeats settle (45 ms) and are cached.
 
@@ -157,6 +172,9 @@ entries (`examples/bench.rs`):
   exact names. Switch to plain substring matching in Settings.
 - **Multi-word queries.** `finance inv` matches `inv` in the name and `finance` in any
   parent folder.
+- **Extension filter.** A word starting with a dot filters on the extension: `invoice .pdf`
+  shows only PDFs, `.doc` also finds `.docx`, `report .pdf .xlsx` finds either, and `.pdf`
+  alone lists every PDF. On its own a dot-word still finds dotfiles (`.git`, `.gitignore`).
 - **Path queries.** `docs/rep` finds names matching `rep` inside folders whose path
   contains `docs`.
 - **Ranking.**
@@ -182,14 +200,19 @@ entries (`examples/bench.rs`):
 |---|---|
 | Settings (saved instantly) | `%APPDATA%\Seek\settings.toml` |
 | Open history | `%APPDATA%\Seek\history.json` |
-| Index caches | `%LOCALAPPDATA%\SeekIndex\index.bin`, `content.bin` |
+| Logo (a copy) | `%APPDATA%\Seek\custom-icon-….png` / `.ico` |
+| Index caches | `%LOCALAPPDATA%\SeekIndex\index.bin`, `content.bin` (or the folder set in *Store index in*) |
 
 Settings mirrors the design:
 - **Hotkey:** recorder, presets, and **double-tap Ctrl** through a low-level keyboard hook.
 - **Behaviour:** fuzzy matching, rank by recent use, preview pane, clear on close, start with Windows.
 - **Index:** folders to index, skip list (type an entry and press ↵, × removes one),
-  hidden files, other drives, document contents, and **Re-index now**.
-- **Look:** theme dark / light / system, five accent colours, three densities.
+  **Store index in** (any folder; the index files are moved there, nothing is re-read),
+  hidden files, other drives, document contents, **Re-index now** (quick) and **Full rebuild**.
+- **Look:** theme dark / light / system, five accent colours or any colour (the ··· swatch;
+  it keeps your colour until *Reset*), three densities.
+- **Branding:** a logo (PNG or ICO) and company name, shown at the top of the launcher. The
+  logo is also the tray and window icon.
 
 Skip-list entries:
 - `node_modules` skips any file or folder with that name.
@@ -200,7 +223,7 @@ Skip-list entries:
 ## Layout
 
 ```
-crates/seek-core   engine: index, search, walker, watcher, content index, apps, preview (43 tests)
+crates/seek-core   engine: index, search, walker, watcher, content index, apps, preview (45 tests)
 crates/seek-app    Tauri 2 shell: windows, global hotkey, tray, IPC; ui/ is plain HTML/CSS/JS
 design/            the original design, extracted from the bundle
 ```

@@ -39,10 +39,12 @@
   const state = {
     settings: {
       hotkey: ['Ctrl', 'Space'], theme: 'dark', accent: '#f2b35a', density: 'comfortable',
-      fuzzy: true, recency: true, preview: true, clear_on_close: false, group: 'none',
-      index: { roots: ['~', 'D:\\'], skip: ['node_modules', '.git', 'bin/obj', '~/AppData/Local/Temp', '*.tmp'], contents: true, hidden: false, external: true },
+      fuzzy: true, recency: true, preview: true, clear_on_close: false, group: 'none', icon: '', brand_name: '', custom_accent: '',
+      index: { roots: ['~', 'D:\\'], skip: ['node_modules', '.git', 'bin/obj', '~/AppData/Local/Temp', '*.tmp'], contents: true, hidden: false, external: true, dir: '' },
     },
     settingsFile: '~\\AppData\\Roaming\\Seek\\settings.toml',
+    indexDir: 'C:\\Users\\you\\AppData\\Local\\SeekIndex',
+    defaultIndexDir: 'C:\\Users\\you\\AppData\\Local\\SeekIndex',
     status: { indexed: 412803, scanning: false, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~', 'D:\\'] },
     platform: 'windows',
     autostart: true,
@@ -104,7 +106,10 @@
       case 'get_state': return structuredClone(state);
       case 'set_settings': {
         if (args.settings.hotkey.join('+') === 'Alt+Space') throw 'That combination is already used by another app — try another';
+        const dir = args.settings.index.dir;
+        if (dir && !/^([A-Za-z]:\\|\/|\\\\)/.test(dir)) throw 'can\'t store the index in ' + dir + ': use a full path, such as D:\\SeekIndex';
         state.settings = structuredClone(args.settings);
+        state.indexDir = dir || state.defaultIndexDir;
         emit('seek://settings', state.settings);
         return structuredClone(state);
       }
@@ -120,6 +125,10 @@
         return state.autostart;
       }
       case 'pick_folder': return '~\\Music';
+      case 'pick_icon': return null;
+      case 'icon_data': return null;
+      case 'open_index_folder': return null;
+      case 'rescan': return null;
       case 'copy_path': return null;
       case 'open_with': return null;
       case 'rename_item': {

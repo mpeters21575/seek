@@ -28,6 +28,13 @@ pub struct Settings {
     pub clear_on_close: bool,
     /// Result grouping: `none` | `folder` | `type` | `size`.
     pub group: String,
+    /// Logo: launcher header, tray and window icon (PNG or ICO, copied next to
+    /// settings.toml); empty = Seek's own.
+    pub icon: String,
+    /// Name in the launcher header; empty = "Seek".
+    pub brand_name: String,
+    /// Last colour chosen with the custom swatch (kept when a preset accent is picked); empty = none.
+    pub custom_accent: String,
     pub index: IndexSettings,
 }
 
@@ -45,6 +52,8 @@ pub struct IndexSettings {
     pub hidden: bool,
     /// Every drive other than the system drive, plus removable and network drives.
     pub external: bool,
+    /// Folder for the index caches; empty = the default (`%LOCALAPPDATA%\SeekIndex`).
+    pub dir: String,
 }
 
 impl Default for Settings {
@@ -59,6 +68,9 @@ impl Default for Settings {
             preview: true,
             clear_on_close: false,
             group: "none".into(),
+            icon: String::new(),
+            brand_name: String::new(),
+            custom_accent: String::new(),
             index: IndexSettings::default(),
         }
     }
@@ -73,6 +85,7 @@ impl Default for IndexSettings {
             contents: true,
             hidden: false,
             external: true,
+            dir: String::new(),
         }
     }
 }
@@ -110,9 +123,16 @@ impl Settings {
         if !matches!(self.density.as_str(), "compact" | "comfortable" | "roomy") {
             self.density = "comfortable".into();
         }
-        let hex = self.accent.trim_start_matches('#');
-        if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        if !valid_hex(&self.accent) {
             self.accent = "#f2b35a".into();
+        }
+        if !valid_hex(&self.custom_accent) {
+            self.custom_accent.clear();
+        }
+        self.brand_name = self.brand_name.trim().chars().take(60).collect();
+        self.index.dir = self.index.dir.trim().to_string();
+        if !self.icon.is_empty() && !Path::new(&self.icon).is_file() {
+            self.icon.clear();
         }
         if self.hotkey.is_empty() {
             self.hotkey = Settings::default().hotkey;
@@ -170,6 +190,11 @@ pub fn home() -> PathBuf {
 }
 
 /// `~` and `~/x` → absolute path, using the OS separator.
+fn valid_hex(c: &str) -> bool {
+    let hex = c.strip_prefix('#').unwrap_or("");
+    hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 pub fn expand(p: &str) -> PathBuf {
     let p = p.trim();
     let rest = if p == "~" {

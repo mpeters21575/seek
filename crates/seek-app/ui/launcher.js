@@ -16,8 +16,11 @@
   let rawHits = []; // in rank order, as the engine returned them
   let hits = []; // in display order (grouped); `sel` indexes this
   let heads = []; // group headers: { at, label, n }
-  let navMode = false; // moved through results with the keyboard: Space opens Quick Look
+  let navMode = false; // moved through results with the keyboard: Del moves to the bin
   let qlOpen = false;
+  // Quick Look was opened by Space while typing: typing a letter closes it again and the
+  // space goes into the query, so multi-word queries ("finance inv") still type normally.
+  let qlFromTyping = false;
   let qlSeq = 0;
   let qlPath = null; // file currently shown in Quick Look
   let total = 0;
@@ -211,11 +214,13 @@
     }
   }
 
-  const icons = {
-    folder: $('icon-folder').content,
-    file: $('icon-file').content,
-    app: $('icon-app').content,
-  };
+  // File-type icons (fileicons.js): one cloned <svg><use> per row.
+  const iconFor = (kind, name) => window.SeekIcons.svgFor(kind, name);
+  function iconBox(el, h) {
+    el.className = 'icon ' + h.kind + ' f-' + window.SeekIcons.lookup(h.kind, h.name).family;
+    el.replaceChildren(iconFor(h.kind, h.name));
+    return el;
+  }
 
   function span(cls, text) {
     const s = document.createElement('span');
@@ -249,8 +254,7 @@
     b.dataset.i = i;
     b.setAttribute('role', 'option');
     b.setAttribute('aria-selected', String(i === sel));
-    const ic = span('icon ' + h.kind);
-    ic.appendChild(icons[h.kind].cloneNode(true));
+    const ic = iconBox(span('icon'), h);
     const txt = span('txt');
     const nm = span('name');
     appendHighlighted(nm, h.name, h.hl);
@@ -308,7 +312,7 @@
       for (const c of p.children) {
         const li = document.createElement('li');
         if (c.folder) li.className = 'folder';
-        li.appendChild((c.folder ? icons.folder : icons.file).cloneNode(true));
+        li.appendChild(iconFor(c.folder ? 'folder' : 'file', c.name));
         li.append(c.name);
         ul.appendChild(li);
       }
@@ -330,6 +334,8 @@
     $('sel-name').textContent = h.name;
     $('sel-dir').textContent = h.dir || h.path;
     $('sel-kind').textContent = KIND[h.kind];
+    $('sel-path').textContent = h.path;
+    $('sel-path').title = h.path;
     const cached = detailCache.get(h.path);
     if (cached) {
       applyDetails(h, cached);
@@ -368,8 +374,9 @@
   const qlBody = $('ql-body');
   const qlNote = $('ql-note');
 
-  function openQuickLook() {
+  function openQuickLook(fromTyping = false) {
     if (!hits[sel]) return;
+    qlFromTyping = fromTyping;
     qlOpen = true;
     ql.hidden = false;
     loadQuickLook();
@@ -378,6 +385,7 @@
   function closeQuickLook() {
     if (!qlOpen) return;
     qlOpen = false;
+    qlFromTyping = false;
     qlPath = null;
     qlSeq++;
     ql.hidden = true;
@@ -391,9 +399,7 @@
   }
 
   function qlHeader(h, d) {
-    const icon = $('ql-icon');
-    icon.className = 'icon ' + h.kind;
-    icon.replaceChildren(icons[h.kind].cloneNode(true));
+    iconBox($('ql-icon'), h);
     $('ql-name').textContent = h.name;
     $('ql-dir').textContent = h.dir || h.path;
     $('ql-meta').textContent = d ? [d.size, d.modified].filter((x) => x && x !== '—').join(' · ') : '';
@@ -469,7 +475,7 @@
         for (const c of q.children) {
           const li = document.createElement('li');
           if (c.folder) li.className = 'folder';
-          li.append((c.folder ? icons.folder : icons.file).cloneNode(true), span('nm', c.name), span('sz', c.size));
+          li.append(iconFor(c.folder ? 'folder' : 'file', c.name), span('nm', c.name), span('sz', c.size));
           ul.appendChild(li);
         }
         if (!q.children.length) {
@@ -841,8 +847,12 @@
         if (e.shiftKey) break;
         e.preventDefault(); closeQuickLook(); return true;
       case 'Escape': e.preventDefault(); closeQuickLook(); return true;
-      case 'ArrowDown': e.preventDefault(); select(sel + 1); return true;
-      case 'ArrowUp': e.preventDefault(); select(sel - 1); return true;
+      case 'ArrowDown': e.preventDefault(); qlFromTyping = false; navMode = true; select(sel + 1); return true;
+      case 'ArrowUp': e.preventDefault(); qlFromTyping = false; navMode = true; select(sel - 1); return true;
+      case 'Backspace':
+        // Space then Backspace: the space was never typed, just close Quick Look.
+        if (qlFromTyping) { e.preventDefault(); closeQuickLook(); return true; }
+        break;
       case 'PageDown': e.preventDefault(); qlBody.scrollBy({ top: qlBody.clientHeight * 0.85 }); return true;
       case 'PageUp': e.preventDefault(); qlBody.scrollBy({ top: -qlBody.clientHeight * 0.85 }); return true;
       case 'Home': e.preventDefault(); qlBody.scrollTop = 0; return true;
@@ -851,8 +861,11 @@
     }
     // Typing goes back to the search box.
     if (plain && e.key.length === 1) {
+      const typing = qlFromTyping;
       closeQuickLook();
       navMode = false;
+      // The Space that opened Quick Look was a space in the query after all.
+      if (typing) input.setRangeText(' ', input.selectionStart, input.selectionEnd, 'end');
     }
     return false;
   }
@@ -877,9 +890,10 @@
       recycleSel();
       return;
     }
-    if (e.key === ' ' && navMode && hits.length && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    // Space: Quick Look on the selected result, the first one included. Shift + Space types a space.
+    if (e.key === ' ' && hits.length && input.value.trim() && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
       e.preventDefault();
-      openQuickLook();
+      openQuickLook(!navMode);
       return;
     }
     switch (e.key) {
@@ -960,9 +974,27 @@
     }
     detailCache.clear();
   });
+  // Brand header: company name and logo from Settings → Branding.
+  let brandIcon = null;
+  async function renderBrand() {
+    const name = (settings && settings.brand_name) || 'Seek';
+    $('brand-name').textContent = name;
+    $('brand-initial').textContent = Array.from(name.trim())[0]?.toUpperCase() || 'S';
+    const icon = (settings && settings.icon) || '';
+    if (icon === brandIcon) return;
+    brandIcon = icon;
+    const data = icon ? await invoke('icon_data').catch(() => null) : null;
+    if (brandIcon !== icon) return;
+    $('brand-img').hidden = !data;
+    $('brand-initial').hidden = !!data;
+    $('brand-logo').classList.toggle('has-img', !!data);
+    if (data) $('brand-img').src = data;
+  }
+
   listen('seek://settings', (e) => {
     settings = e.payload;
     SeekTheme.apply(settings);
+    renderBrand();
     renderGroupSwitch();
     detailCache.clear();
     run();
@@ -982,6 +1014,7 @@
     status = s.status;
     platform = s.platform || platform;
     SeekTheme.apply(settings);
+    renderBrand();
     renderGroupSwitch();
     if (mock && !input.value) input.value = 'inv'; // the design's example state
     run();

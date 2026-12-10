@@ -22,7 +22,7 @@ use rayon::prelude::*;
 use rustc_hash::FxHashSet;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -57,13 +57,16 @@ pub struct Status {
     pub content_building: bool,
     pub apps: usize,
     pub last_scan_ms: u64,
+    /// The last scan was incremental (only changed folders were listed again).
+    pub last_scan_quick: bool,
     pub memory_mb: f64,
     pub roots: Vec<String>,
 }
 
 enum Cmd {
     Paths(Vec<PathBuf>),
-    Rescan,
+    /// `true`: list every folder again; `false`: only folders that changed.
+    Rescan(bool),
     Content,
     Shutdown(Sender<()>),
 }
@@ -86,6 +89,47 @@ struct Cand {
     score: i32,
     src: Src,
     path: String,
+}
+
+const INDEX_FILE: &str = "index.bin";
+const CONTENT_FILE: &str = "content.bin";
+
+fn index_dir_for(paths: &Paths, s: &Settings) -> PathBuf {
+    if s.index.dir.is_empty() {
+        paths.index_cache.parent().map(Path::to_path_buf).unwrap_or_default()
+    } else {
+        settings::expand(&s.index.dir)
+    }
+}
+
+/// Make sure Seek can keep its index in `dir` (creates it, writes a probe file).
+fn check_index_dir(dir: &Path) -> std::io::Result<()> {
+    if !dir.is_absolute() {
+        return Err(std::io::Error::other("use a full path, such as D:\\SeekIndex"));
+    }
+    std::fs::create_dir_all(dir)?;
+    let probe = dir.join(".seek-write-test");
+    std::fs::write(&probe, b"")?;
+    std::fs::remove_file(&probe)
+}
+
+/// Move the cache files to a new folder (rename, or copy + delete across drives).
+/// Nothing is rebuilt: the index in memory is unchanged, only where it is saved.
+fn move_caches(from: &Path, to: &Path) {
+    for name in [INDEX_FILE, CONTENT_FILE] {
+        let (a, b) = (from.join(name), to.join(name));
+        if !a.is_file() || a == b {
+            continue;
+        }
+        if std::fs::rename(&a, &b).is_err() {
+            match std::fs::copy(&a, &b) {
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&a);
+                }
+                Err(e) => log::warn!("could not move {} to {}: {e}", a.display(), b.display()),
+            }
+        }
+    }
 }
 
 const APP_BONUS: i32 = 25;
@@ -116,6 +160,10 @@ pub struct Engine {
     details_gen: AtomicU64,
     /// At most one whole-document preview extraction runs at a time.
     heavy_preview: Mutex<()>,
+    /// When the scan that built the current index started (unix seconds; 0 = none yet)
+    /// and the index settings it used. A quick re-index needs both.
+    scan_started: AtomicI64,
+    scan_fingerprint: AtomicU64,
 }
 
 fn lower_key(p: &str) -> String {
@@ -199,12 +247,27 @@ impl Engine {
             stopping: AtomicBool::new(false),
             details_gen: AtomicU64::new(0),
             heavy_preview: Mutex::new(()),
+            scan_started: AtomicI64::new(0),
+            scan_fingerprint: AtomicU64::new(0),
             paths,
         })
     }
 
     pub fn paths(&self) -> &Paths {
         &self.paths
+    }
+
+    /// Folder holding index.bin and content.bin: Settings → "Store index in", or the default.
+    pub fn index_dir(&self) -> PathBuf {
+        index_dir_for(&self.paths, &self.settings.read())
+    }
+
+    fn index_cache(&self) -> PathBuf {
+        self.index_dir().join(INDEX_FILE)
+    }
+
+    fn content_cache(&self) -> PathBuf {
+        self.index_dir().join(CONTENT_FILE)
     }
 
     /// Called from engine threads whenever [`Status`] changes.
@@ -245,7 +308,7 @@ impl Engine {
     pub fn start(self: &Arc<Self>) {
         let fp = self.settings.read().index_fingerprint();
         let t = Instant::now();
-        if let Some(mut idx) = persist::load_index(&self.paths.index_cache, fp) {
+        if let Some(mut idx) = persist::load_index(&self.index_cache(), fp) {
             idx.build_lookup();
             log::info!("loaded {} cached entries in {:?}", idx.live(), t.elapsed());
             *self.index.write() = idx;
@@ -277,18 +340,27 @@ impl Engine {
     /// If saving fails nothing changes, so the running app always matches the file.
     pub fn update_settings(&self, mut new: Settings) -> std::io::Result<Settings> {
         new.sanitize();
+        let (old_dir, new_dir) = (self.index_dir(), index_dir_for(&self.paths, &new));
+        if new_dir != old_dir {
+            check_index_dir(&new_dir).map_err(|e| std::io::Error::other(format!("can't store the index in {}: {e}", new_dir.display())))?;
+        }
         new.save(&self.paths.settings_file)?;
         let old = std::mem::replace(&mut *self.settings.write(), new.clone());
+        if new_dir != old_dir {
+            move_caches(&old_dir, &new_dir);
+        }
         if old.index_fingerprint() != new.index_fingerprint() {
-            let _ = self.tx.send(Cmd::Rescan);
+            let _ = self.tx.send(Cmd::Rescan(true));
         } else if old.index.contents != new.index.contents {
             let _ = self.tx.send(Cmd::Content);
         }
         Ok(new)
     }
 
-    pub fn request_rescan(&self) {
-        let _ = self.tx.send(Cmd::Rescan);
+    /// Re-index. `full == false` lists only folders that changed since the last scan
+    /// (falls back to a full scan when there is no earlier scan to compare with).
+    pub fn request_rescan(&self, full: bool) {
+        let _ = self.tx.send(Cmd::Rescan(full));
     }
 
     // ───────────────────────────── search ─────────────────────────────
@@ -326,10 +398,10 @@ impl Engine {
         }
 
         let mut m = search::matcher();
-        if matches!(scope, Scope::All | Scope::App) && q.path_terms.is_empty() {
+        if matches!(scope, Scope::All | Scope::App) && q.path_terms.is_empty() && q.exts.is_empty() {
             for (i, a) in apps.iter().enumerate() {
                 if a.may_match(&q) {
-                    if let Some(s) = search::score_name(&a.name, &q, &mut m) {
+                    if let Some(s) = search::score_name(&a.name, &q, false, &mut m) {
                         total += 1;
                         cands.push(Cand { score: s + APP_BONUS, src: Src::App(i), path: a.target.clone() });
                     }
@@ -346,7 +418,7 @@ impl Engine {
                 let shown = docs.len();
                 for d in docs {
                     let doc = &ci.docs[d as usize];
-                    if (scope == Scope::Recent && doc.mtime < cutoff) || seen.contains(&lower_key(&doc.path)) || idx.find_path(&doc.path).is_none() {
+                    if (scope == Scope::Recent && doc.mtime < cutoff) || seen.contains(&lower_key(&doc.path)) || q.ext_filter(file_name(&doc.path), true).is_none() || idx.find_path(&doc.path).is_none() {
                         continue;
                     }
                     total += 1;
@@ -373,7 +445,7 @@ impl Engine {
                 if !fits || seen.contains(&lower_key(&item.path)) || !q.path_terms.is_empty() {
                     continue;
                 }
-                if let Some(s) = search::score_name(&item.name, &q, &mut m) {
+                if let Some(s) = search::score_name(&item.name, &q, item.kind == Kind::File, &mut m) {
                     let exists = item.kind == Kind::App && apps.iter().any(|a| a.target == item.path) || Path::new(&item.path).exists();
                     if exists {
                         total += 1;
@@ -582,7 +654,7 @@ impl Engine {
         let tx = self.tx.clone();
         let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
             Ok(ev) if ev.need_rescan() => {
-                let _ = tx.send(Cmd::Rescan);
+                let _ = tx.send(Cmd::Rescan(true));
             }
             Ok(ev) if !matches!(ev.kind, notify::EventKind::Access(_)) && !ev.paths.is_empty() => {
                 let _ = tx.send(Cmd::Paths(ev.paths));
@@ -603,7 +675,8 @@ impl Engine {
 
     fn indexer_loop(self: Arc<Self>, rx: Receiver<Cmd>) {
         let mut watcher: Option<notify::RecommendedWatcher> = None;
-        let mut need_scan = true;
+        // Some(full) when a scan is due.
+        let mut need_scan: Option<bool> = Some(true);
         let mut pending: FxHashSet<PathBuf> = FxHashSet::default();
         let mut first_pending = Instant::now();
         let mut last_event = Instant::now();
@@ -615,8 +688,8 @@ impl Engine {
         let mut docs_changed_at: Option<Instant> = None;
 
         loop {
-            if need_scan && !self.stopping.load(Ordering::Relaxed) {
-                need_scan = false;
+            if let (Some(full), false) = (need_scan, self.stopping.load(Ordering::Relaxed)) {
+                need_scan = None;
                 let settings = self.settings();
                 let roots = resolve_roots(&settings);
                 // Watch first so nothing that changes during the scan is missed.
@@ -627,8 +700,8 @@ impl Engine {
                     s.watching = watching;
                     s.roots = roots.iter().map(|r| display_path(r)).collect();
                 });
-                self.full_scan(&settings, &roots);
-                if let Err(e) = persist::save_index(&self.paths.index_cache, &self.index.read(), settings.index_fingerprint()) {
+                self.full_scan(&settings, &roots, full);
+                if let Err(e) = persist::save_index(&self.index_cache(), &self.index.read(), settings.index_fingerprint()) {
                     log::warn!("could not save index cache: {e}");
                 }
                 dirty = false;
@@ -646,12 +719,12 @@ impl Engine {
                     pending.extend(ps);
                     last_event = Instant::now();
                 }
-                Ok(Cmd::Rescan) => need_scan = true,
+                Ok(Cmd::Rescan(full)) => need_scan = Some(full || need_scan == Some(true)),
                 Ok(Cmd::Content) => self.spawn_content_build(),
                 Ok(Cmd::Shutdown(ack)) => {
                     if dirty {
                         let fp = self.settings.read().index_fingerprint();
-                        let _ = persist::save_index(&self.paths.index_cache, &self.index.read(), fp);
+                        let _ = persist::save_index(&self.index_cache(), &self.index.read(), fp);
                     }
                     let _ = ack.send(());
                     return;
@@ -676,7 +749,7 @@ impl Engine {
             }
             if dirty && last_save.elapsed() >= Duration::from_secs(120) {
                 let fp = self.settings.read().index_fingerprint();
-                let _ = persist::save_index(&self.paths.index_cache, &self.index.read(), fp);
+                let _ = persist::save_index(&self.index_cache(), &self.index.read(), fp);
                 dirty = false;
                 last_save = Instant::now();
             }
@@ -686,19 +759,26 @@ impl Engine {
                     let now = drives::external_roots();
                     if now != drives_seen {
                         drives_seen = now;
-                        need_scan = true;
+                        need_scan = Some(true);
                     }
                 }
                 let idx = self.index.read();
                 if idx.deleted() > 50_000 && idx.deleted() > idx.len() / 4 {
-                    need_scan = true; // compact
+                    need_scan = Some(true); // compact
                 }
             }
         }
     }
 
-    fn full_scan(&self, s: &Settings, roots: &[String]) {
+    fn full_scan(&self, s: &Settings, roots: &[String], full: bool) {
         let t0 = Instant::now();
+        let started = unix_now();
+        let fp = s.index_fingerprint();
+        let last_start = self.scan_started.load(Ordering::SeqCst);
+        // Quick only when the index came from a scan in this session with the same settings.
+        let prior = (!full && last_start != 0 && self.scan_fingerprint.load(Ordering::SeqCst) == fp && !self.index.read().is_empty())
+            .then(|| walk::Prior::new(&self.index.read(), last_start));
+        let quick = prior.is_some();
         let rules = Rules::new(&s.index.skip, s.index.hidden);
         let progress = AtomicUsize::new(0);
         let cancel = AtomicBool::new(false);
@@ -721,7 +801,11 @@ impl Engine {
                     .par_iter()
                     .map(|r| {
                         let mtime = std::fs::metadata(r).map(|m| system_time_to_unix(m.modified())).unwrap_or(0);
-                        (r.clone(), mtime, walk::walk(r, &ctx))
+                        let node = match &prior {
+                            Some(p) if walk::dir_mtime_reliable(r) => walk::walk_quick(r, p.root(r), &ctx, p),
+                            _ => walk::walk(r, &ctx),
+                        };
+                        (r.clone(), node.mtime.unwrap_or(mtime), node)
                     })
                     .collect()
             });
@@ -744,12 +828,16 @@ impl Engine {
             idx.version = cur.version + 1;
             *cur = idx;
         }
+        drop(prior);
+        self.scan_started.store(started, Ordering::SeqCst);
+        self.scan_fingerprint.store(fp, Ordering::SeqCst);
         *self.last.lock() = None;
         let ms = t0.elapsed().as_millis() as u64;
-        log::info!("indexed {n} entries in {ms} ms");
+        log::info!("indexed {n} entries in {ms} ms ({})", if quick { "quick" } else { "full" });
         self.set_status(|st| {
             st.scanning = false;
             st.last_scan_ms = ms;
+            st.last_scan_quick = quick;
         });
         self.refresh_counts();
     }
@@ -865,13 +953,14 @@ impl Engine {
                 .collect()
         };
         let me = self.clone();
+        let cache = self.content_cache();
         std::thread::Builder::new()
             .name("seek-content".into())
             .spawn(move || {
                 me.set_status(|s| s.content_building = true);
                 let progress = AtomicUsize::new(0);
                 let t = Instant::now();
-                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| content::build_index(files, &me.paths.content_cache, &cancel, &progress)));
+                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| content::build_index(files, &cache, &cancel, &progress)));
                 let built = built.unwrap_or_else(|_| {
                     log::error!("building the document index failed; search inside documents is off until the next rescan");
                     me.set_status(|s| s.content_building = false);
@@ -979,6 +1068,35 @@ mod tests {
         assert!(!names("inventory").contains(&"Inventory.xlsx".to_string()));
         e.rename(&renamed, "stockLIST.xlsx").unwrap(); // case only
         assert!(names("stocklist").contains(&"stockLIST.xlsx".to_string()), "{:?}", names("stocklist"));
+
+        // "Re-index now" (quick): finds what changed, keeps the rest.
+        std::fs::create_dir_all(root.join("Quick/inner")).unwrap();
+        std::fs::write(root.join("Quick/inner/quickfind-zz.txt"), b"x").unwrap();
+        e.request_rescan(false);
+        let t = Instant::now();
+        loop {
+            let st = e.status();
+            if !st.scanning && st.last_scan_quick && names("quickfind").contains(&"quickfind-zz.txt".to_string()) {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(15), "quick re-index never finished: {st:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(names("invoice").contains(&"Invoice-2026-11.pdf".to_string()));
+
+        // "Store index in": the cache files move to the new folder; a relative path is refused.
+        let old_dir = e.index_dir();
+        assert!(old_dir.join(INDEX_FILE).is_file());
+        let moved = tmp.path().join("moved-index");
+        let mut s2 = e.settings();
+        s2.index.dir = "relative/dir".into();
+        assert!(e.update_settings(s2.clone()).is_err());
+        assert_eq!(e.index_dir(), old_dir);
+        s2.index.dir = moved.to_string_lossy().into();
+        e.update_settings(s2).unwrap();
+        assert_eq!(e.index_dir(), moved);
+        assert!(moved.join(INDEX_FILE).is_file() && !old_dir.join(INDEX_FILE).exists());
+        assert!(names("invoice").contains(&"Invoice-2026-11.pdf".to_string()), "search still works after the move");
 
         // Details / preview pane.
         let d = e.details(&inv.path, Kind::File);

@@ -16,6 +16,8 @@ pub const F_DELETED: u8 = 1;
 pub const F_HIDDEN: u8 = 2;
 pub const F_ASCII: u8 = 4;
 pub const F_ROOT: u8 = 8;
+/// Symlink or junction: listed, never descended into.
+pub const F_LINK: u8 = 16;
 
 /// 32 bytes, no padding, so the whole array can be written and read as raw bytes.
 #[repr(C)]

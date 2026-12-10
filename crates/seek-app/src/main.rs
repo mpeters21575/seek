@@ -38,6 +38,10 @@ struct AppState {
 struct StateView {
     settings: Settings,
     settings_file: String,
+    /// Folder holding the index caches, full path (not shortened to ~).
+    index_dir: String,
+    /// Where the index goes when "Store index in" is reset.
+    default_index_dir: String,
     status: Status,
     platform: &'static str,
     /// Starts at login (read from the OS start-up list, not from settings.toml).
@@ -48,6 +52,8 @@ fn state_view(engine: &Engine) -> StateView {
     StateView {
         settings: engine.settings(),
         settings_file: display_path(&engine.paths().settings_file.to_string_lossy()),
+        index_dir: engine.index_dir().to_string_lossy().into_owned(),
+        default_index_dir: engine.paths().index_cache.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         status: engine.status(),
         platform: std::env::consts::OS,
         autostart: autostart::is_enabled(),
@@ -60,7 +66,7 @@ fn launcher(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(LAUNCHER)
 }
 
-/// Centre on the monitor under the mouse, panel 12% from the top (as in the design).
+/// Centre on the monitor under the mouse, panel 9% from the top (72 px of 800 in the design).
 fn place(app: &AppHandle, w: &WebviewWindow) {
     let cursor = app.cursor_position().ok();
     let monitors = w.available_monitors().unwrap_or_default();
@@ -77,7 +83,7 @@ fn place(app: &AppHandle, w: &WebviewWindow) {
     let scale = m.scale_factor();
     let (p, s) = (m.position(), m.size());
     let x = p.x as f64 + (s.width as f64 - WIN_W * scale) / 2.0;
-    let y = p.y as f64 + s.height as f64 * 0.12 - PANEL_TOP * scale;
+    let y = p.y as f64 + s.height as f64 * 0.09 - PANEL_TOP * scale;
     let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.max(p.y as f64).round() as i32));
     let _ = w.set_size(LogicalSize::new(WIN_W, WIN_H));
 }
@@ -129,8 +135,35 @@ fn open_settings_window(app: &AppHandle) {
         .theme(Some(tauri::Theme::Dark))
         .background_color(tauri::window::Color(0x12, 0x11, 0x0f, 0xff))
         .build();
-    if let Err(e) = built {
-        log::error!("settings window: {e}");
+    match built {
+        Ok(w) => {
+            if let Some(icon) = custom_icon(app) {
+                let _ = w.set_icon(icon);
+            }
+        }
+        Err(e) => log::error!("settings window: {e}"),
+    }
+}
+
+// ───────────────────────────── custom icon ─────────────────────────────
+
+/// The icon chosen in Settings, if any and readable.
+fn custom_icon(app: &AppHandle) -> Option<tauri::image::Image<'static>> {
+    let path = app.state::<AppState>().engine.settings().icon;
+    if path.is_empty() {
+        return None;
+    }
+    tauri::image::Image::from_path(&path).map_err(|e| log::warn!("icon {path}: {e}")).ok()
+}
+
+/// Put the chosen icon (or Seek's own) on the tray and every open window.
+fn apply_icon(app: &AppHandle) {
+    let Some(icon) = custom_icon(app).or_else(|| app.default_window_icon().cloned()) else { return };
+    if let Some(tray) = app.tray_by_id("seek") {
+        let _ = tray.set_icon(Some(icon.clone()));
+    }
+    for w in app.webview_windows().values() {
+        let _ = w.set_icon(icon.clone());
     }
 }
 
@@ -279,6 +312,10 @@ async fn set_settings(app: AppHandle, state: State<'_, AppState>, settings: Sett
         }
     }
     let saved = tauri::async_runtime::spawn_blocking(move || engine.update_settings(settings)).await.map_err(|e| e.to_string())?.map_err(|e| format!("Could not save settings: {e}"))?;
+    if saved.icon != old.icon {
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || apply_icon(&h));
+    }
     let _ = app.emit("seek://settings", &saved);
     match hotkey_error {
         Some(e) => Err(e),
@@ -293,15 +330,61 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     Ok(picked.and_then(|p| p.into_path().ok()).map(|p| display_path(&p.to_string_lossy())))
 }
 
+/// Choose a PNG or ICO file; it is copied next to settings.toml (so moving or deleting the
+/// original doesn't break it) and the copy's path is returned. `None`: cancelled.
+#[tauri::command]
+async fn pick_icon(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let dir = state.engine.paths().settings_file.parent().map(|p| p.to_path_buf()).ok_or("no settings folder")?;
+    let h = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || h.dialog().file().set_title("Choose an icon for Seek").add_filter("Icon", &["png", "ico"]).blocking_pick_file())
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(src) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    tauri::image::Image::from_path(&src).map_err(|e| format!("This file can't be used as an icon: {e}"))?;
+    let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // A new name each time, so a window that cached the old file picks up the new one.
+    for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if old.file_name().to_string_lossy().starts_with("custom-icon-") {
+            let _ = std::fs::remove_file(old.path());
+        }
+    }
+    let dest = dir.join(format!("custom-icon-{}.{ext}", seek_core::types::unix_now()));
+    std::fs::copy(&src, &dest).map_err(|e| format!("Could not copy the icon: {e}"))?;
+    Ok(Some(dest.to_string_lossy().into_owned()))
+}
+
+/// The chosen icon as a data URL for the Settings preview (`None`: Seek's own icon).
+#[tauri::command]
+fn icon_data(state: State<'_, AppState>) -> Option<String> {
+    let path = state.engine.settings().icon;
+    if path.is_empty() {
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    let mime = if path.to_ascii_lowercase().ends_with(".ico") { "image/x-icon" } else { "image/png" };
+    use base64::Engine as _;
+    Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+#[tauri::command]
+fn open_index_folder(state: State<'_, AppState>) -> Result<(), String> {
+    let dir = state.engine.index_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    seek_core::actions::open(&dir.to_string_lossy()).map_err(|e| e.to_string())
+}
+
 /// Returns whether Seek now starts at login.
 #[tauri::command]
 fn set_autostart(enabled: bool) -> Result<bool, String> {
     autostart::set(enabled).map_err(|e| format!("Could not change start-up setting: {e}"))
 }
 
+/// `full == false`: list only folders that changed since the last scan.
 #[tauri::command]
-fn rescan(state: State<'_, AppState>) {
-    state.engine.request_rescan();
+fn rescan(state: State<'_, AppState>, full: Option<bool>) {
+    state.engine.request_rescan(full.unwrap_or(false));
 }
 
 // ───────────────────────────── app ─────────────────────────────
@@ -310,7 +393,7 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
         "open" => show_launcher(app),
         "settings" => open_settings_window(app),
-        "rescan" => app.state::<AppState>().engine.request_rescan(),
+        "rescan" => app.state::<AppState>().engine.request_rescan(false),
         "quit" => {
             app.state::<AppState>().engine.shutdown();
             app.exit(0);
@@ -373,6 +456,9 @@ fn main() {
                 tray = tray.icon(icon.clone());
             }
             tray.build(app)?;
+            if !app.state::<AppState>().engine.settings().icon.is_empty() {
+                apply_icon(app.handle());
+            }
 
             if !start_hidden {
                 show_launcher(app.handle());
@@ -387,7 +473,7 @@ fn main() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![search, details, quick_look, open_item, open_with, rename_item, recycle_item, copy_path, hide, open_settings, close_settings, get_state, set_settings, pick_folder, set_autostart, rescan])
+        .invoke_handler(tauri::generate_handler![search, details, quick_look, open_item, open_with, rename_item, recycle_item, copy_path, hide, open_settings, close_settings, get_state, set_settings, pick_folder, pick_icon, icon_data, open_index_folder, set_autostart, rescan])
         .build(tauri::generate_context!())
         .expect("failed to start Seek")
         .run(|app, event| {

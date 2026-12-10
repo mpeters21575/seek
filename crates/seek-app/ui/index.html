@@ -10,6 +10,14 @@
 <div id="backdrop"></div>
 
 <main class="panel" id="panel">
+  <header class="brand">
+    <div class="brand-logo" id="brand-logo"><img id="brand-img" alt="" hidden><span id="brand-initial">S</span></div>
+    <div class="brand-text">
+      <span class="brand-name" id="brand-name">Seek</span>
+      <span class="brand-tagline">Search files, folders and apps</span>
+    </div>
+  </header>
+  <div class="brand-rule" aria-hidden="true"><span class="bar"></span><span class="tick"></span><span class="end"></span></div>
   <div class="search">
     <svg class="search-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
     <label for="q" class="sr-only">Search files and folders</label>
@@ -41,6 +49,7 @@
           <dt>Kind</dt><dd id="sel-kind"></dd>
           <dt>Size</dt><dd id="sel-size"></dd>
           <dt>Modified</dt><dd id="sel-mod"></dd>
+          <dt>Path</dt><dd class="sel-path" id="sel-path"></dd>
         </dl>
       </div>
     </aside>
@@ -95,12 +104,10 @@
   </div>
 </div>
 
-<template id="icon-folder"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"></path></svg></template>
-<template id="icon-file"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"></path><path d="M14 3v5h5"></path></svg></template>
-<template id="icon-app"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"></rect><path d="M9 12h6M12 9v6"></path></svg></template>
 
 <script src="theme.js"></script>
 <script src="mock.js"></script>
+<script src="fileicons.js"></script>
 <script src="launcher.js"></script>
 </body>
 </html>
