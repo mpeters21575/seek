@@ -40,7 +40,23 @@ pub struct Details {
 /// Previews that parse a whole document (slow for large files).
 pub fn heavy_preview(path: &str) -> bool {
     let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    matches!(ext_upper(&name).to_lowercase().as_str(), "pdf" | "docx" | "pptx" | "xlsx" | "odt")
+    is_document(&ext_upper(&name).to_lowercase())
+}
+
+/// PDF, ODT and every Word, Excel and PowerPoint format, old and new.
+fn is_document(ext_lower: &str) -> bool {
+    matches!(ext_lower, "pdf" | "odt") || crate::office::base_format(ext_lower).is_some() || crate::legacy::format(ext_lower).is_some()
+}
+
+/// How the launcher lays out an Office document: `docx` (pages), `xlsx` (sheets) or `pptx` (slides).
+fn doc_layout(ext_lower: &str) -> Option<&'static str> {
+    crate::office::base_format(ext_lower).or_else(|| {
+        Some(match crate::legacy::format(ext_lower)? {
+            "doc" => "docx",
+            "xls" => "xlsx",
+            _ => "pptx",
+        })
+    })
 }
 
 const MAX_IMAGE: u64 = 8 * 1024 * 1024;
@@ -117,7 +133,7 @@ fn file_preview(path: &str, ext: &str, len: u64) -> Preview {
             Err(_) => Preview::None,
         };
     }
-    if matches!(ext, "pdf" | "docx" | "pptx" | "xlsx" | "odt") {
+    if is_document(ext) {
         if len > 40 * 1024 * 1024 {
             return Preview::None;
         }
@@ -163,10 +179,12 @@ pub enum QuickLook {
         children: Vec<QlChild>,
         total: usize,
     },
-    /// Word, Excel or PowerPoint with its structure (see [`crate::office`]).
+    /// Word, Excel or PowerPoint with its structure (see [`crate::office`] and [`crate::legacy`]).
     Doc {
         blocks: Vec<crate::office::Block>,
         truncated: bool,
+        /// Layout: `docx` (pages), `xlsx` (sheets) or `pptx` (slides), whatever the extension.
+        format: &'static str,
     },
 }
 
@@ -223,12 +241,13 @@ pub fn quick_look(path: &str, kind: Kind) -> QuickLook {
     if let Some(media) = media_kind(&lower) {
         return QuickLook::Media { media };
     }
-    if matches!(lower.as_str(), "docx" | "pptx" | "xlsx") && md.len() <= 100 * 1024 * 1024 {
-        if let Some(doc) = crate::office::render(Path::new(path), &lower).filter(|d| !d.blocks.is_empty()) {
-            return QuickLook::Doc { blocks: doc.blocks, truncated: doc.truncated };
+    if let Some(format) = doc_layout(&lower).filter(|_| md.len() <= 100 * 1024 * 1024) {
+        let doc = if crate::office::base_format(&lower).is_some() { crate::office::render(Path::new(path), &lower) } else { crate::legacy::render(Path::new(path), &lower) };
+        if let Some(doc) = doc.filter(|d| !d.blocks.is_empty()) {
+            return QuickLook::Doc { blocks: doc.blocks, truncated: doc.truncated, format };
         }
     }
-    if matches!(lower.as_str(), "docx" | "pptx" | "xlsx" | "odt") {
+    if lower != "pdf" && is_document(&lower) {
         return match content::extract(Path::new(path), &lower) {
             Some(text) => ql_text(collapse_blank_lines_all(&text), false),
             None => none(&ext),
@@ -376,6 +395,15 @@ mod tests {
             }
             q => panic!("{q:?}"),
         }
+    }
+
+    #[test]
+    fn office_quick_look_layouts() {
+        let fixture = |n: &str| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(n).to_string_lossy().into_owned();
+        assert!(matches!(quick_look(&fixture("sample.doc"), Kind::File), QuickLook::Doc { format: "docx", .. }));
+        assert!(matches!(quick_look(&fixture("sample.xls"), Kind::File), QuickLook::Doc { format: "xlsx", .. }));
+        assert!(matches!(details(&fixture("sample.xls"), Kind::File, true).preview, Preview::Text { text } if text.contains("2026-12-10")));
+        assert!(heavy_preview("a/b.PPTM") && heavy_preview("x.doc") && !heavy_preview("x.txt"));
     }
 
     #[test]

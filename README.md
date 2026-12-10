@@ -176,7 +176,8 @@ own icon and a muted colour. They are one inline SVG sprite, so a row's icon is 
 cloned `<use>` element: no image loading, nothing extra per keystroke.
 
 The preview pane shows the full path of the selection under its details, and images, the first lines of text and code files, the text of
-PDF (first pages, so large PDFs show quickly), DOCX, PPTX and XLSX files, and a folder's
+PDF (first pages, so large PDFs show quickly), Word, Excel and PowerPoint files (also the
+97–2003 `.doc`, `.xls` and `.ppt`, and macro-enabled files and templates), and a folder's
 contents. Anything else gets a badge with its type.
 
 Quick Look shows the whole file:
@@ -184,8 +185,12 @@ Quick Look shows the whole file:
 - PDF pages, using the web view's built-in PDF viewer.
 - Images, video and audio, played by the web view.
 - **Word, Excel and PowerPoint laid out**: headings, bold/italic/underline, bullet lists,
-  tables and pictures; every sheet as a grid with column letters; every slide as a card.
-  Seek reads the files itself, so Office doesn't need to be installed.
+  tables and pictures; every sheet as a grid with column letters (dates and percentages as
+  Excel shows them); every slide as a card. Macro-enabled files, templates and slide shows
+  (`.docm`, `.xlsm`, `.pptm`, `.dotx`, `.xltx`, `.ppsx`, …) too. Seek reads the files itself,
+  so Office doesn't need to be installed.
+- The 97–2003 formats (`.doc`, `.xls`, `.ppt`): their text, tables, sheets and slides,
+  without formatting or pictures.
 - The text of ODT files.
 - A folder's contents with sizes.
 
@@ -312,7 +317,8 @@ Numbers for all of this are in [Benchmarks](#benchmarks).
   - Microsoft Store apps come from `Get-StartApps` in the background and launch through
     `shell:AppsFolder`.
 - **Search inside documents.**
-  - An inverted word index over PDF, DOCX, PPTX, XLSX, ODT, Markdown, text and about
+  - An inverted word index over PDF, Word, Excel and PowerPoint (also 97–2003 and
+    macro-enabled files), ODT, Markdown, text and about
     80 code formats.
   - camelCase is split: `InvoiceService` matches "service".
   - Extraction results are cached by modified time, so only changed files are re-read.

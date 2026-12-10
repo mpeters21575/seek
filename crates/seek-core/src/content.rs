@@ -1,4 +1,5 @@
-//! "Search inside documents": text in PDF, DOCX, PPTX, XLSX, MD and source code.
+//! "Search inside documents": text in PDF, Word, PowerPoint and Excel (current and
+//! 97–2003 formats), ODT, MD and source code.
 //!
 //! An inverted index of unique words per document. Dictionary is sorted, so a
 //! query term is a prefix range (`inv` → invoice, invoices, inventory…).
@@ -105,7 +106,7 @@ const TEXT_EXTS: &[&str] = &[
     "makefile",
     "frd",
 ];
-const DOC_EXTS: &[&str] = &["pdf", "docx", "pptx", "xlsx", "odt"];
+const DOC_EXTS: &[&str] = &["pdf", "odt"];
 
 const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_DOC_BYTES: u64 = 40 * 1024 * 1024;
@@ -118,7 +119,7 @@ const MIN_TOKEN: usize = 3;
 const MAX_TOKEN: usize = 40;
 
 pub fn indexable(ext_lower: &str) -> bool {
-    TEXT_EXTS.contains(&ext_lower) || DOC_EXTS.contains(&ext_lower)
+    TEXT_EXTS.contains(&ext_lower) || DOC_EXTS.contains(&ext_lower) || crate::office::base_format(ext_lower).is_some() || crate::legacy::format(ext_lower).is_some()
 }
 
 /// Decode bytes as text: UTF-8 (with/without BOM), UTF-16 with BOM, else Windows-1252.
@@ -143,7 +144,7 @@ pub fn decode_text(bytes: &[u8], partial: bool) -> Option<String> {
     }
 }
 
-fn cp1252(b: u8) -> char {
+pub(crate) fn cp1252(b: u8) -> char {
     const HI: [char; 32] = [
         '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
         '\u{9d}', 'ž', 'Ÿ',
@@ -166,9 +167,9 @@ pub fn in_pdf_parser() -> bool {
     IN_PDF_PARSER.with(|f| f.get())
 }
 
-/// Run PDF parsing with its panics caught (pdf-extract panics on malformed files;
-/// never let that take down the indexer or the preview).
-fn guarded_pdf<T>(parse: impl FnOnce() -> Option<T>) -> Option<T> {
+/// Run PDF parsing (or another third-party document parser) with its panics caught
+/// (pdf-extract panics on malformed files; never let that take down the indexer or the preview).
+pub(crate) fn guarded_pdf<T>(parse: impl FnOnce() -> Option<T>) -> Option<T> {
     IN_PDF_PARSER.with(|flag| flag.set(true));
     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(parse));
     IN_PDF_PARSER.with(|flag| flag.set(false));
@@ -313,15 +314,32 @@ pub fn pdf_first_pages(path: &Path, pages: u32) -> Option<String> {
 /// Plain text of a document, or `None` if unsupported/unreadable.
 pub fn extract(path: &Path, ext_lower: &str) -> Option<String> {
     let len = std::fs::metadata(path).ok()?.len();
+    let office = crate::office::base_format(ext_lower);
     match ext_lower {
         "pdf" if len <= MAX_DOC_BYTES => parse_pdf(&read_capped(path, MAX_DOC_BYTES)?),
-        "docx" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "word/document.xml"),
-        "pptx" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")),
-        "xlsx" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "xl/sharedStrings.xml"),
+        _ if office == Some("docx") && len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "word/document.xml"),
+        _ if office == Some("pptx") && len <= MAX_DOC_BYTES => zip_xml(path, |n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml")),
+        _ if office == Some("xlsx") && len <= MAX_DOC_BYTES => xlsx_text(path, ext_lower),
+        e if crate::legacy::format(e).is_some() && len <= MAX_DOC_BYTES => crate::legacy::render(path, e).map(|d| d.text()),
         "odt" if len <= MAX_DOC_BYTES => zip_xml(path, |n| n == "content.xml"),
         e if TEXT_EXTS.contains(&e) && len <= MAX_TEXT_BYTES => decode_text(&read_capped(path, MAX_TEXT_BYTES)?, false),
         _ => None,
     }
+}
+
+/// Cells of the visible sheets row by row (numbers and inline text included, dates
+/// and percentages as Excel shows them). Past the preview's row and sheet limits,
+/// all shared strings are added too, so search still finds text further down.
+fn xlsx_text(path: &Path, ext_lower: &str) -> Option<String> {
+    let Some(doc) = crate::office::render(path, ext_lower) else { return zip_xml(path, |n| n == "xl/sharedStrings.xml") };
+    let mut text = doc.text();
+    if doc.truncated {
+        if let Some(rest) = zip_xml(path, |n| n == "xl/sharedStrings.xml") {
+            text.push('\n');
+            text.push_str(&rest);
+        }
+    }
+    Some(text)
 }
 
 fn zip_xml(path: &Path, want: impl Fn(&str) -> bool) -> Option<String> {
@@ -707,7 +725,8 @@ impl ContentIndex {
 
 const CACHE_MAGIC: &[u8; 8] = b"SEEKTXT\0";
 /// 2: documents were cut at 3,000 words in version 1, so re-read them whole.
-const CACHE_VERSION: u32 = 2;
+/// 3: Excel files gained numbers and inline text, so re-read them.
+const CACHE_VERSION: u32 = 3;
 
 /// The previous run's words, by path: (modified time, ids into `words`).
 #[derive(Default)]
@@ -1076,5 +1095,32 @@ mod tests {
         std::fs::remove_file(&p).unwrap(); // second build must come from cache
         let ci = build_index(files, &cache, &c, &n).unwrap();
         assert_eq!(ci.query(&["invoice".into()], 5).0, 1);
+    }
+
+    #[test]
+    fn office_variants_and_excel_cells() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.xlsm");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+            for (name, data) in [
+                ("xl/workbook.xml", &br#"<workbook><sheets><sheet name="S" r:id="rId1"/></sheets></workbook>"#[..]),
+                ("xl/_rels/workbook.xml.rels", br#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#),
+                (
+                    "xl/worksheets/sheet1.xml",
+                    br#"<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Total</t></is></c><c r="B1"><v>1250.5</v></c></row></sheetData></worksheet>"#,
+                ),
+            ] {
+                z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(data).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        // Inline text and numbers, which the shared strings alone don't have.
+        assert_eq!(extract(&p, "xlsm").unwrap(), "S\nTotal\t1250.5\n");
+        for e in ["docm", "dotx", "xltx", "pptm", "ppsx", "doc", "xls", "ppt", "pps"] {
+            assert!(indexable(e), "{e}");
+        }
+        assert!(!indexable("xlsb"));
     }
 }
