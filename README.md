@@ -63,8 +63,8 @@ when you hover its (i).
 
 The installer is about **3 MB**, needs no admin rights, no account and sends no telemetry.
 After that Seek **updates itself**: one click, no installer, and only builds signed with the
-project's key are accepted. The update check is the only thing Seek ever asks the internet,
-and it has a switch.
+project's key are accepted. Asking GitHub for the latest release, and downloading one when you
+click it, is the only internet traffic Seek has; the automatic check has a switch in Settings.
 
 <p align="center"><sub>&#9670;</sub></p>
 
