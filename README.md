@@ -511,6 +511,8 @@ Skip-list entries:
 - **File names that aren't valid Unicode** (rare, unpaired UTF-16 surrogates) are stored
   approximately, so live updates can miss them until the next full scan.
 - **Duplicates** are matched by name and size, not by content.
+- **Very large indexes** (millions of entries) use several hundred MB. The planned reductions
+  are in [ROADMAP.md](ROADMAP.md).
 
 ### Security: accepted risks
 
