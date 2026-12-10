@@ -411,7 +411,17 @@ mod tests {
 
     fn set_mtime(p: &std::path::Path, secs: u64) {
         let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
-        std::fs::File::open(p).unwrap().set_modified(t).unwrap();
+        let mut o = std::fs::OpenOptions::new();
+        #[cfg(windows)]
+        {
+            // A folder can only be opened with FILE_FLAG_BACKUP_SEMANTICS, and
+            // setting its time needs FILE_WRITE_ATTRIBUTES.
+            use std::os::windows::fs::OpenOptionsExt;
+            o.access_mode(0x100).custom_flags(0x0200_0000);
+        }
+        #[cfg(not(windows))]
+        o.read(true);
+        o.open(p).unwrap_or_else(|e| panic!("open {}: {e}", p.display())).set_modified(t).unwrap();
     }
 
     fn build(root: &str, node: Node) -> Index {
@@ -437,7 +447,8 @@ mod tests {
         std::fs::write(root.join("a/b/Invoice.pdf"), b"x").unwrap();
         std::fs::write(root.join("a/c/keep.txt"), b"x").unwrap();
         std::fs::write(root.join("a/c/deep/old.txt"), b"x").unwrap();
-        for d in ["", "a", "a/b", "a/c", "a/c/deep"] {
+        set_mtime(root, 1_000_000);
+        for d in ["a", "a/b", "a/c", "a/c/deep"] {
             set_mtime(&root.join(d), 1_000_000);
         }
         let rules = Rules::new(&[], false);
