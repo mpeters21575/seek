@@ -156,3 +156,30 @@ h2 { margin: 0; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 16px
 .pv.light .pv-dot { background: #b9b5ab; }
 .pv.light .pv-row.first .pv-dot { background: var(--accent); }
 .logo-slot img[hidden], .logo-slot span[hidden] { display: none; }
+
+/* Info icons: hover or focus shows a plain-language explanation of the setting. */
+.info {
+  display: inline-flex; align-items: center; justify-content: center; vertical-align: -2px;
+  width: 15px; height: 15px; margin-left: 6px; border-radius: 50%; flex-shrink: 0;
+  color: #6f6c65; cursor: help; outline: none;
+}
+.info svg { width: 15px; height: 15px; display: block; }
+.info:hover, .info:focus-visible { color: var(--accent); }
+.info:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+.switch-label { display: inline-flex; align-items: center; }
+.tip {
+  position: fixed; z-index: 50; max-width: 280px; padding: 9px 12px; border-radius: 8px; pointer-events: none;
+  background: #2a2823; border: 1px solid #3a3731; box-shadow: 0 10px 30px rgba(0,0,0,.45);
+  color: #ece9e2; font-size: 12px; line-height: 1.5;
+}
+.tip[hidden] { display: none; }
+
+/* Narrow windows: fewer columns instead of a squeezed page. */
+@media (max-width: 1060px) {
+  .page { height: auto; }
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .card { overflow: visible; }
+}
+@media (max-width: 760px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+}

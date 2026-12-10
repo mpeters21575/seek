@@ -27,8 +27,12 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 const LAUNCHER: &str = "launcher";
 const SETTINGS: &str = "settings";
 /// Transparent window around the 860 px panel, leaving room for its soft shadow.
+/// This is the default size; the user can resize the panel (`resize_launcher`).
 const WIN_W: f64 = 1020.0;
 const WIN_H: f64 = 800.0;
+/// Bounds for a resized launcher window (logical px), so the panel stays usable.
+const WIN_MIN: (f64, f64) = (780.0, 600.0);
+const WIN_MAX: (f64, f64) = (3840.0, 2160.0);
 /// Panel's top edge inside the window (see `.panel { top }` in launcher.css).
 const PANEL_TOP: f64 = 40.0;
 const RESULT_LIMIT: usize = 100;
@@ -49,6 +53,8 @@ struct AppState {
     updating: std::sync::atomic::AtomicBool,
     /// This process was started by an update (shown once in the launcher).
     just_updated: bool,
+    /// Launcher window size (logical px) as the user last resized it.
+    launcher_size: Mutex<(f64, f64)>,
 }
 
 #[derive(Serialize)]
@@ -102,10 +108,15 @@ fn place(app: &AppHandle, w: &WebviewWindow) {
     let Some(m) = monitor else { return };
     let scale = m.scale_factor();
     let (p, s) = (m.position(), m.size());
-    let x = p.x as f64 + (s.width as f64 - WIN_W * scale) / 2.0;
-    let y = p.y as f64 + s.height as f64 * 0.09 - PANEL_TOP * scale;
+    // A resized launcher never grows past the monitor it opens on.
+    let (want_w, want_h) = *app.state::<AppState>().launcher_size.lock();
+    let top = s.height as f64 * 0.09 - PANEL_TOP * scale;
+    let win_w = want_w.min(s.width as f64 / scale);
+    let win_h = want_h.min((s.height as f64 - top.max(0.0)) / scale);
+    let x = p.x as f64 + (s.width as f64 - win_w * scale) / 2.0;
+    let y = p.y as f64 + top;
     let _ = w.set_position(PhysicalPosition::new(x.round() as i32, y.max(p.y as f64).round() as i32));
-    let _ = w.set_size(LogicalSize::new(WIN_W, WIN_H));
+    let _ = w.set_size(LogicalSize::new(win_w, win_h));
 }
 
 fn show_launcher(app: &AppHandle) {
@@ -150,7 +161,7 @@ fn open_settings_window(app: &AppHandle) {
     let built = WebviewWindowBuilder::new(app, SETTINGS, WebviewUrl::App("settings.html".into()))
         .title("Seek settings")
         .inner_size(1280.0, 800.0)
-        .min_inner_size(1080.0, 720.0)
+        .min_inner_size(720.0, 560.0)
         .center()
         .background_color(tauri::window::Color(0x12, 0x11, 0x0f, 0xff))
         .build();
@@ -448,9 +459,46 @@ async fn copy_path(path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || arboard::Clipboard::new().and_then(|mut c| c.set_text(path)).map_err(|e| e.to_string())).await.map_err(|e| e.to_string())?
 }
 
+/// "light" or "dark": the OS app theme, read from the launcher's native window (which never
+/// has a theme of its own). The page can't rely on `prefers-color-scheme`: WebView2 shares
+/// one PreferredColorScheme across all webviews, and Tauri sets it to dark when the
+/// Settings window is given its dark title bar.
+fn system_theme_of(app: &AppHandle) -> &'static str {
+    match launcher(app).and_then(|w| w.theme().ok()) {
+        Some(tauri::Theme::Light) => "light",
+        _ => "dark",
+    }
+}
+
+#[tauri::command]
+async fn system_theme(app: AppHandle) -> &'static str {
+    system_theme_of(&app)
+}
+
 #[tauri::command]
 async fn hide(app: AppHandle) {
     hide_launcher(&app);
+}
+
+/// The panel's resize grips: set the launcher window to `width` × `height` (logical px),
+/// keeping it centred horizontally where it is. Also remembered for the next `place`.
+#[tauri::command]
+async fn resize_launcher(app: AppHandle, state: State<'_, AppState>, width: f64, height: f64) -> Result<(), String> {
+    if !width.is_finite() || !height.is_finite() {
+        return Err("bad size".into());
+    }
+    let (width, height) = (width.clamp(WIN_MIN.0, WIN_MAX.0), height.clamp(WIN_MIN.1, WIN_MAX.1));
+    *state.launcher_size.lock() = (width, height);
+    let Some(w) = launcher(&app) else { return Ok(()) };
+    if !w.is_visible().unwrap_or(false) {
+        return Ok(()); // placed and sized on the next show
+    }
+    let (Ok(pos), Ok(old), Ok(scale)) = (w.outer_position(), w.outer_size(), w.scale_factor()) else { return Ok(()) };
+    let new_w = width * scale;
+    let x = pos.x as f64 + (old.width as f64 - new_w) / 2.0;
+    let _ = w.set_position(PhysicalPosition::new(x.round() as i32, pos.y));
+    let _ = w.set_size(LogicalSize::new(width, height));
+    Ok(())
 }
 
 // Async on purpose: building a window inside a synchronous command deadlocks
@@ -858,6 +906,7 @@ fn main() {
                 update: Mutex::new(None),
                 updating: Default::default(),
                 just_updated: after_update.is_some(),
+                launcher_size: Mutex::new((WIN_W, WIN_H)),
             });
             if let Err(e) = apply_hotkey(app.handle(), &combo) {
                 log::warn!("hotkey {combo:?}: {e}; falling back to Ctrl+Space");
@@ -890,6 +939,11 @@ fn main() {
         })
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(false) if window.label() == LAUNCHER => hide_launcher(window.app_handle()),
+            // The OS switched light/dark (Settings' own forced dark theme is not a system change).
+            WindowEvent::ThemeChanged(_) if window.label() == LAUNCHER => {
+                let app = window.app_handle();
+                let _ = app.emit("seek://system-theme", system_theme_of(app));
+            }
             WindowEvent::CloseRequested { api, .. } if window.label() == LAUNCHER => {
                 api.prevent_close();
                 hide_launcher(window.app_handle());
@@ -906,6 +960,8 @@ fn main() {
             recycle_item,
             copy_path,
             hide,
+            system_theme,
+            resize_launcher,
             open_settings,
             close_settings,
             get_state,
