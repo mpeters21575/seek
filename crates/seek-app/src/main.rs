@@ -1,6 +1,7 @@
 // No console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod hotkey;
 #[cfg(windows)]
 mod win;
@@ -39,6 +40,8 @@ struct StateView {
     settings_file: String,
     status: Status,
     platform: &'static str,
+    /// Starts at login (read from the OS start-up list, not from settings.toml).
+    autostart: bool,
 }
 
 fn state_view(engine: &Engine) -> StateView {
@@ -47,6 +50,7 @@ fn state_view(engine: &Engine) -> StateView {
         settings_file: display_path(&engine.paths().settings_file.to_string_lossy()),
         status: engine.status(),
         platform: std::env::consts::OS,
+        autostart: autostart::is_enabled(),
     }
 }
 
@@ -270,6 +274,12 @@ async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
     Ok(picked.and_then(|p| p.into_path().ok()).map(|p| display_path(&p.to_string_lossy())))
 }
 
+/// Returns whether Seek now starts at login.
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<bool, String> {
+    autostart::set(enabled).map_err(|e| format!("Could not change start-up setting: {e}"))
+}
+
 #[tauri::command]
 fn rescan(state: State<'_, AppState>) {
     state.engine.request_rescan();
@@ -358,7 +368,7 @@ fn main() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![search, details, quick_look, open_item, copy_path, hide, open_settings, close_settings, get_state, set_settings, pick_folder, rescan])
+        .invoke_handler(tauri::generate_handler![search, details, quick_look, open_item, copy_path, hide, open_settings, close_settings, get_state, set_settings, pick_folder, set_autostart, rescan])
         .build(tauri::generate_context!())
         .expect("failed to start Seek")
         .run(|app, event| {

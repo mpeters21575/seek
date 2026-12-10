@@ -45,6 +45,7 @@
     settingsFile: '~\\AppData\\Roaming\\Seek\\settings.toml',
     status: { indexed: 412803, scanning: false, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~', 'D:\\'] },
     platform: 'windows',
+    autostart: true,
   };
   const listeners = {};
   const emit = (ev, payload) => (listeners[ev] || []).forEach((cb) => cb({ payload }));
@@ -90,6 +91,7 @@
         emit('seek://settings', state.settings);
         return structuredClone(state);
       }
+      case 'set_autostart': state.autostart = args.enabled; return state.autostart;
       case 'pick_folder': return '~\\Music';
       case 'copy_path': return null;
       case 'open_settings': location.href = 'settings.html'; return null;

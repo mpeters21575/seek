@@ -2,7 +2,7 @@
   const { invoke, listen } = window.Seek;
   const $ = (id) => document.getElementById(id);
 
-  let st = null; // { settings, settingsFile, status, platform }
+  let st = null; // { settings, settingsFile, status, platform, autostart }
   let recording = false;
   let hint = null;
 
@@ -97,7 +97,11 @@
     );
 
     // Behavior
-    $('behavior').replaceChildren(...BEHAVIOR.map(([id, label, sub]) => toggle(id, label, sub, s[id], () => save((n) => (n[id] = !n[id])))));
+    const startLabel = st.platform === 'windows' ? 'Start with Windows' : 'Open at login';
+    $('behavior').replaceChildren(
+      ...BEHAVIOR.map(([id, label, sub]) => toggle(id, label, sub, s[id], () => save((n) => (n[id] = !n[id])))),
+      toggle('autostart', startLabel, 'Waits in the tray, ready for the hotkey', !!st.autostart, flipAutostart),
+    );
 
     // Index
     $('roots').replaceChildren(
@@ -142,6 +146,21 @@
         return r;
       }),
     );
+  }
+
+  // Start at login lives in the OS start-up list, not in settings.toml.
+  async function flipAutostart() {
+    const want = !st.autostart;
+    st.autostart = want; // optimistic
+    render();
+    try {
+      st.autostart = await invoke('set_autostart', { enabled: want });
+    } catch (e) {
+      st.autostart = !want;
+      $('saved').className = 'saved error';
+      $('saved').textContent = String(e);
+    }
+    render();
   }
 
   function renderStatus() {
@@ -201,6 +220,16 @@
   });
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !recording) invoke('close_settings');
+  });
+
+  // Task Manager → Startup apps can change start-up while Settings is open.
+  window.addEventListener('focus', async () => {
+    if (!st) return;
+    const fresh = await invoke('get_state');
+    if (fresh.autostart !== st.autostart) {
+      st.autostart = fresh.autostart;
+      render();
+    }
   });
 
   listen('seek://status', (e) => {
