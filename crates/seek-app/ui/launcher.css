@@ -108,6 +108,20 @@ html.preview-page body {
 .brand-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
 .brand-name { font-family: 'Space Grotesk', Inter, sans-serif; font-size: 19px; font-weight: 600; color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .brand-tagline { font-size: 12px; color: var(--muted); }
+/* Indexer status, right of the brand: shows whether the index is being built or updated. */
+.ix {
+  display: flex; align-items: center; gap: 8px; flex-shrink: 0; max-width: 46%;
+  padding: 5px 11px; border-radius: 999px; border: 1px solid var(--pill-border);
+  font-size: 12px; color: var(--muted-2); white-space: nowrap;
+}
+.ix[hidden] { display: none; }
+.ix span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.ix .dot { width: 7px; height: 7px; flex-shrink: 0; border-radius: 50%; background: #6cc27a; }
+.ix.busy { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, var(--panel)); }
+.ix.busy .dot { background: var(--accent); animation: ix-pulse 1.2s ease-in-out infinite; }
+.ix.off .dot { background: var(--kbd-border); }
+@keyframes ix-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .ix.busy .dot { animation: none; } }
 /* New version notice: click to download and restart (update.rs). */
 .update {
   display: flex; gap: 7px; align-items: center; flex-shrink: 0; max-width: 340px; padding: 7px 13px; border-radius: 999px; cursor: pointer;

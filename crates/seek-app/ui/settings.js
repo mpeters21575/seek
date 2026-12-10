@@ -80,6 +80,7 @@
     const b = el('button', 'switch');
     b.type = 'button';
     b.setAttribute('role', 'switch');
+    b.dataset.id = id;
     b.setAttribute('aria-checked', String(on));
     const t = el('span', 'switch-text');
     t.append(el('span', 'switch-label', label), el('span', 'switch-sub', sub));
@@ -99,6 +100,14 @@
 
   function comboLabel(c) {
     return c[0] === c[1] && c.length === 2 ? 'Double-tap ' + c[0] : c.join(' + ');
+  }
+
+  /** The external-drives switch names the drives it adds, so nothing is indexed unseen. */
+  function optSub(id, sub) {
+    if (id !== 'external') return sub;
+    if (!st.settings.index.external) return 'Off: only the locations above';
+    const d = st.status.drives || [];
+    return d.length ? 'Also indexing ' + d.join(', ') : sub;
   }
 
   function render() {
@@ -161,7 +170,7 @@
       }),
     );
     $('reindex').disabled = !!st.status.scanning;
-    $('index-opts').replaceChildren(...INDEX_OPTS.map(([id, label, sub]) => toggle(id, label, sub, s.index[id], () => save((n) => (n.index[id] = !n.index[id])))));
+    $('index-opts').replaceChildren(...INDEX_OPTS.map(([id, label, sub]) => toggle(id, label, optSub(id, sub), s.index[id], () => save((n) => (n.index[id] = !n.index[id])))));
     renderStatus();
 
     // Look and feel
@@ -372,6 +381,9 @@
     if (s.last_scan_ms) parts.push((s.last_scan_quick ? 'quick re-index ' : 'full scan ') + (s.last_scan_ms / 1000).toFixed(1) + ' s');
     $('stats').textContent = parts.join(' · ');
     $('full-reindex').classList.toggle('disabled', !!s.scanning);
+    // Drives come and go while Settings is open; update the line in place (keeps focus).
+    const ext = $('index-opts').querySelector('[data-id="external"] .switch-sub');
+    if (ext) ext.textContent = optSub('external', INDEX_OPTS.find((o) => o[0] === 'external')[2]);
   }
 
   // Hotkey recorder (same rules as the design).

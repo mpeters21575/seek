@@ -75,6 +75,8 @@ pub struct Status {
     pub last_scan_quick: bool,
     pub memory_mb: f64,
     pub roots: Vec<String>,
+    /// Indexed only because "External and network drives" is on (shown under that switch).
+    pub drives: Vec<String>,
 }
 
 enum Cmd {
@@ -302,6 +304,17 @@ pub fn resolve_roots(s: &Settings) -> Vec<String> {
         }
     }
     out
+}
+
+/// The resolved roots that are there only because of the external-drives switch.
+fn external_only(s: &Settings, roots: &[String]) -> Vec<String> {
+    if !s.index.external {
+        return Vec::new();
+    }
+    let mut own = s.clone();
+    own.index.external = false;
+    let own = resolve_roots(&own);
+    roots.iter().filter(|r| !own.contains(r)).map(|r| display_path(r)).collect()
 }
 
 impl Engine {
@@ -924,9 +937,11 @@ impl Engine {
                 drop(watcher.take());
                 watcher = self.make_watcher(&roots);
                 let watching = watcher.is_some();
+                let drives = external_only(&settings, &roots);
                 self.set_status(|s| {
                     s.watching = watching;
                     s.roots = roots.iter().map(|r| display_path(r)).collect();
+                    s.drives = drives;
                 });
                 if !self.full_scan(&settings, &roots, full) {
                     continue; // stopped by shutdown
@@ -1362,6 +1377,20 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(20), "timed out: {:?}", e.status());
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn external_drives_off_by_default_and_reported_apart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = Settings::default();
+        assert!(!s.index.external, "only the chosen locations by default");
+        s.index.roots = vec![tmp.path().to_string_lossy().into()];
+        let own = resolve_roots(&s);
+        assert!(external_only(&s, &own).is_empty());
+        s.index.external = true;
+        let mut roots = own.clone();
+        roots.push("/somewhere/else".into());
+        assert_eq!(external_only(&s, &roots), vec!["/somewhere/else".to_string()]);
     }
 
     #[test]

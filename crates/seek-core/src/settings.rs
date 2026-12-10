@@ -87,7 +87,8 @@ impl Default for IndexSettings {
             skip: vec!["node_modules".into(), ".git".into(), "bin/obj".into(), temp.into(), "*.tmp".into()],
             contents: true,
             hidden: false,
-            external: true,
+            // Off by default: "index only what I picked" must not quietly include D:, network shares and USB sticks.
+            external: false,
             dir: String::new(),
         }
     }
