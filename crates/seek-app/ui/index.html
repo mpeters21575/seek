@@ -17,7 +17,13 @@
     <span class="count" id="count"></span>
   </div>
 
-  <div class="scopes" id="scopes" role="tablist" aria-label="Scope"></div>
+  <div class="scopes">
+    <div class="scope-pills" id="scopes" role="tablist" aria-label="Scope"></div>
+    <div class="group" role="radiogroup" aria-label="Group results by">
+      <span class="group-label">Group</span>
+      <div class="seg" id="group"></div>
+    </div>
+  </div>
 
   <div class="body">
     <div class="results" id="results" role="listbox" aria-label="Results">
@@ -45,6 +51,7 @@
       <span><kbd>↵</kbd>Open</span>
       <span><kbd>Ctrl ↵</kbd>Reveal in folder</span>
       <span><kbd>Alt C</kbd>Copy path</span>
+      <span><kbd>Space</kbd>Quick Look</span>
       <span><kbd>Tab</kbd>Next scope</span>
     </div>
     <a href="#" class="settings-link" id="settings-link">
@@ -53,6 +60,25 @@
     </a>
   </footer>
 </main>
+
+<div class="ql" id="ql" hidden>
+  <div class="ql-card" role="dialog" aria-modal="true" aria-labelledby="ql-name">
+    <header class="ql-head">
+      <div class="icon" id="ql-icon"></div>
+      <div class="ql-title">
+        <div class="ql-name" id="ql-name"></div>
+        <div class="ql-dir" id="ql-dir"></div>
+      </div>
+      <div class="ql-meta" id="ql-meta"></div>
+      <div class="ql-keys"><span><kbd>↑</kbd><kbd>↓</kbd>Browse</span><span><kbd>↵</kbd>Open</span><span><kbd>Space</kbd>Close</span></div>
+      <button type="button" class="ql-close" id="ql-close" aria-label="Close Quick Look" tabindex="-1">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+      </button>
+    </header>
+    <div class="ql-body" id="ql-body"></div>
+    <div class="ql-note" id="ql-note" hidden></div>
+  </div>
+</div>
 
 <template id="icon-folder"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z"></path></svg></template>
 <template id="icon-file"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"></path><path d="M14 3v5h5"></path></svg></template>

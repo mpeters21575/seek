@@ -2,7 +2,8 @@
 // design's sample data so the UI can be previewed and checked against the design.
 (() => {
   if (window.__TAURI__) {
-    window.Seek = { invoke: window.__TAURI__.core.invoke, listen: window.__TAURI__.event.listen, mock: false };
+    const core = window.__TAURI__.core;
+    window.Seek = { invoke: core.invoke, listen: window.__TAURI__.event.listen, fileSrc: (p) => core.convertFileSrc(p), mock: false };
     return;
   }
   document.documentElement.classList.add('preview-page');
@@ -22,7 +23,11 @@
     { name: 'speaker-crossover.frd', dir: '~/Audio/measurements', kind: 'file', ext: 'FRD', size: '40 KB', mod: '30 Nov 2026' },
     { name: 'Visual Studio Code', dir: '/Applications', kind: 'app', ext: 'APP', size: '—', mod: '—' },
     { name: 'Invisible files guide.pdf', dir: '~/Documents/Manuals', kind: 'file', ext: 'PDF', size: '640 KB', mod: '4 Sep 2026' },
-  ].map((it) => ({ ...it, path: it.dir + '/' + it.name }));
+  ].map((it) => ({ ...it, path: it.dir + '/' + it.name, bytes: toBytes(it.size) }));
+  function toBytes(s) {
+    const m = /^([\d.]+) (bytes|KB|MB|GB)$/.exec(s);
+    return m ? Math.round(parseFloat(m[1]) * { bytes: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 }[m[2]]) : 0;
+  }
 
   const previews = {
     'Invoice-2026-11.pdf': { type: 'text', text: 'INVOICE  2026-11\n\nBill to: Acme B.V.\nKeizersgracht 12, Amsterdam\n\nDescription                Qty     Amount\nSpeaker crossover design     1   € 1.250,00\nMeasurement session          2     € 480,00\n\nSubtotal                         € 1.730,00\nVAT 21%                            € 363,30\nTotal                            € 2.093,30\n\nPayment within 14 days.' },
@@ -34,7 +39,7 @@
   const state = {
     settings: {
       hotkey: ['Ctrl', 'Space'], theme: 'dark', accent: '#f2b35a', density: 'comfortable',
-      fuzzy: true, recency: true, preview: true, clear_on_close: false,
+      fuzzy: true, recency: true, preview: true, clear_on_close: false, group: 'none',
       index: { roots: ['~', 'D:\\'], skip: ['node_modules', '.git', 'bin/obj', '~/AppData/Local/Temp', '*.tmp'], contents: true, hidden: false, external: true },
     },
     settingsFile: '~\\AppData\\Roaming\\Seek\\settings.toml',
@@ -55,7 +60,7 @@
         });
         const hits = list.map((it) => {
           const at = q ? it.name.toLowerCase().indexOf(q) : -1;
-          return { path: it.path, name: it.name, dir: it.dir, kind: it.kind, ext: it.ext, hl: at >= 0 ? [[at, at + q.length]] : [], content: false };
+          return { path: it.path, name: it.name, dir: it.dir, kind: it.kind, ext: it.ext, hl: at >= 0 ? [[at, at + q.length]] : [], content: false, size: it.kind === 'file' ? it.bytes : 0 };
         });
         return { total: hits.length, hits, micros: 900 };
       }
@@ -68,6 +73,15 @@
           size: it.size, modified: it.mod,
           preview: state.settings.preview && previews[it.name] ? previews[it.name] : { type: 'none' },
         };
+      }
+      case 'quick_look': {
+        const it = items.find((i) => i.path === args.path);
+        await new Promise((r) => setTimeout(r, 40));
+        if (it.kind === 'app') return { type: 'none', badge: 'APP' };
+        const p = previews[it.name];
+        if (p && p.type === 'text') return { type: 'text', text: (p.text + '\n\n').repeat(it.name.endsWith('.cs') ? 1 : 3), truncated: false, mono: !/\.(pdf|docx)$/.test(it.name) };
+        if (p && p.type === 'folder') return { type: 'folder', total: 48, children: p.children.map((c) => ({ ...c, size: c.folder ? '' : '214 KB' })) };
+        return { type: 'none', badge: it.kind === 'folder' ? '/' : it.ext || '·' };
       }
       case 'get_state': return structuredClone(state);
       case 'set_settings': {
@@ -87,5 +101,5 @@
     (listeners[ev] ||= []).push(cb);
     return () => {};
   }
-  window.Seek = { invoke, listen, mock: true };
+  window.Seek = { invoke, listen, fileSrc: (p) => p, mock: true };
 })();

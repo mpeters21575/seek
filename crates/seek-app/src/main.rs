@@ -6,7 +6,7 @@ mod hotkey;
 mod win;
 
 use parking_lot::Mutex;
-use seek_core::preview::Details;
+use seek_core::preview::{Details, QuickLook};
 use seek_core::settings::display_path;
 use seek_core::{Engine, Kind, Paths, Scope, SearchResponse, Settings, Status};
 use serde::Serialize;
@@ -184,6 +184,18 @@ async fn details(state: State<'_, AppState>, path: String, kind: Kind) -> Result
     tauri::async_runtime::spawn_blocking(move || engine.details(&path, kind)).await.map_err(|e| e.to_string())
 }
 
+/// Full-size view for Space. Media is loaded by the web view straight from disk,
+/// so only that one file is added to the asset protocol's allow list.
+#[tauri::command]
+async fn quick_look(app: AppHandle, path: String, kind: Kind) -> Result<QuickLook, String> {
+    let p = path.clone();
+    let ql = tauri::async_runtime::spawn_blocking(move || seek_core::preview::quick_look(&p, kind)).await.map_err(|e| e.to_string())?;
+    if matches!(ql, QuickLook::Media { .. }) {
+        app.asset_protocol_scope().allow_file(&path).map_err(|e| e.to_string())?;
+    }
+    Ok(ql)
+}
+
 #[tauri::command]
 async fn open_item(app: AppHandle, state: State<'_, AppState>, path: String, name: String, kind: Kind, reveal: bool) -> Result<(), String> {
     let engine = state.engine.clone();
@@ -345,7 +357,7 @@ fn main() {
             }
             _ => {}
         })
-        .invoke_handler(tauri::generate_handler![search, details, open_item, copy_path, hide, open_settings, close_settings, get_state, set_settings, pick_folder, rescan])
+        .invoke_handler(tauri::generate_handler![search, details, quick_look, open_item, copy_path, hide, open_settings, close_settings, get_state, set_settings, pick_folder, rescan])
         .build(tauri::generate_context!())
         .expect("failed to start Seek")
         .run(|app, event| {

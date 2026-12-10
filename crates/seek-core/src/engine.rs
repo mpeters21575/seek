@@ -37,6 +37,8 @@ pub struct Hit {
     pub hl: Vec<[u32; 2]>,
     /// Found by text inside the document rather than by name.
     pub content: bool,
+    /// Bytes (files only; 0 for folders and apps). Used to group results by size.
+    pub size: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -384,6 +386,11 @@ impl Engine {
     }
 
     fn make_hit(&self, c: Cand, idx: &Index, apps: &[App], ci: Option<&ContentIndex>, q: &ParsedQuery, m: &mut nucleo_matcher::Matcher) -> Hit {
+        let size = match &c.src {
+            Src::Entry(id) => idx.meta(*id).size,
+            Src::App(_) | Src::Hist(_, Kind::App) => 0,
+            _ => idx.find_path(&c.path).map_or(0, |id| idx.meta(id).size),
+        };
         let (name, dir, kind, content) = match &c.src {
             Src::Entry(id) => (idx.name(*id).to_string(), display_path(&idx.dir(*id)), idx.meta(*id).kind(), false),
             Src::App(i) => (apps[*i].name.clone(), display_path(&apps[*i].dir), Kind::App, false),
@@ -402,7 +409,7 @@ impl Engine {
             Kind::File => preview::ext_upper(&name),
         };
         let hl = search::to_ranges(&search::highlight_name(&name, q, m));
-        Hit { path: c.path, name, dir, kind, ext, hl, content }
+        Hit { path: c.path, name, dir, kind, ext, hl, content, size }
     }
 
     /// Empty query: things you opened recently, then recently modified files.
@@ -416,9 +423,10 @@ impl Engine {
             let mut list: Vec<(i32, &App)> = apps.iter().map(|a| (if recency { h.bonus(&a.target, now) } else { 0 }, a)).collect();
             list.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
             total = list.len();
-            hits.extend(list.into_iter().take(limit).map(|(_, a)| Hit { path: a.target.clone(), name: a.name.clone(), dir: display_path(&a.dir), kind: Kind::App, ext: "APP".into(), hl: Vec::new(), content: false }));
+            hits.extend(list.into_iter().take(limit).map(|(_, a)| Hit { path: a.target.clone(), name: a.name.clone(), dir: display_path(&a.dir), kind: Kind::App, ext: "APP".into(), hl: Vec::new(), content: false, size: 0 }));
             return SearchResponse { total, hits, micros: t0.elapsed().as_micros() as u64 };
         }
+        let idx = self.index.read();
         if recency {
             let h = self.history.lock();
             for item in h.top(now).into_iter().take(20) {
@@ -438,12 +446,12 @@ impl Engine {
                         Kind::App => "APP".into(),
                         Kind::File => preview::ext_upper(&item.name),
                     };
-                    hits.push(Hit { path: item.path, name: item.name, dir, kind: item.kind, ext, hl: Vec::new(), content: false });
+                    let size = if item.kind == Kind::File { idx.find_path(&item.path).map_or(0, |id| idx.meta(id).size) } else { 0 };
+                    hits.push(Hit { path: item.path, name: item.name, dir, kind: item.kind, ext, hl: Vec::new(), content: false, size });
                     total += 1;
                 }
             }
         }
-        let idx = self.index.read();
         let (n, ids) = idx.recent(scope, cutoff, limit);
         total += n;
         for id in ids {
@@ -458,7 +466,8 @@ impl Engine {
             let name = idx.name(id).to_string();
             let kind = idx.meta(id).kind();
             let ext = if kind == Kind::Folder { String::new() } else { preview::ext_upper(&name) };
-            hits.push(Hit { dir: display_path(parent_of(&path)), path, name, kind, ext, hl: Vec::new(), content: false });
+            let size = idx.meta(id).size;
+            hits.push(Hit { dir: display_path(parent_of(&path)), path, name, kind, ext, hl: Vec::new(), content: false, size });
         }
         SearchResponse { total, hits, micros: t0.elapsed().as_micros() as u64 }
     }
@@ -717,6 +726,7 @@ impl Engine {
                             docs_changed = true;
                         }
                         idx.set_mtime(id, mtime);
+                        idx.set_size(id, if was_dir { 0 } else { md.len() });
                     } else {
                         idx.remove(id);
                         idx.bump_version();
@@ -762,7 +772,7 @@ impl Engine {
             return false;
         }
         let kind = if is_dir { Kind::Folder } else { Kind::File };
-        let id = idx.push(&name, parent, kind, system_time_to_unix(md.modified()), hidden, false);
+        let id = idx.push_sized(&name, parent, kind, system_time_to_unix(md.modified()), if is_dir { 0 } else { md.len() }, hidden, false);
         if let Some(node) = node {
             walk::flatten(node, id, &mut idx);
         }
@@ -857,6 +867,7 @@ mod tests {
         assert_eq!(inv.ext, "PDF");
         assert_eq!(inv.hl, vec![[0, 3]]);
         assert!(inv.dir.ends_with("2026"));
+        assert_eq!(inv.size, 4);
 
         // Typing more letters refines the previous result set.
         let r = e.search("invoi", Scope::All, 50).unwrap();

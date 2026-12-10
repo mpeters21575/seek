@@ -26,6 +26,8 @@ pub struct Settings {
     pub recency: bool,
     pub preview: bool,
     pub clear_on_close: bool,
+    /// Result grouping: `none` | `folder` | `type` | `size`.
+    pub group: String,
     pub index: IndexSettings,
 }
 
@@ -56,6 +58,7 @@ impl Default for Settings {
             recency: true,
             preview: true,
             clear_on_close: false,
+            group: "none".into(),
             index: IndexSettings::default(),
         }
     }
@@ -100,6 +103,9 @@ impl Settings {
     pub fn sanitize(&mut self) {
         if !matches!(self.theme.as_str(), "dark" | "light" | "system") {
             self.theme = "dark".into();
+        }
+        if !matches!(self.group.as_str(), "none" | "folder" | "type" | "size") {
+            self.group = "none".into();
         }
         if !matches!(self.density.as_str(), "compact" | "comfortable" | "roomy") {
             self.density = "comfortable".into();

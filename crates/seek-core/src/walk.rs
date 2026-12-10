@@ -16,6 +16,8 @@ pub struct RawEntry {
     pub name: String,
     pub is_dir: bool,
     pub mtime: i64,
+    /// Bytes, files only.
+    pub size: u64,
     pub hidden: bool,
     /// Symlink or junction: listed, never followed (avoids cycles and duplicates).
     pub link: bool,
@@ -68,7 +70,7 @@ pub fn flatten(node: Node, parent: u32, idx: &mut Index) {
     let base = idx.len() as u32;
     for e in &node.entries {
         let kind = if e.is_dir { Kind::Folder } else { Kind::File };
-        idx.push(&e.name, parent, kind, e.mtime, e.hidden, false);
+        idx.push_sized(&e.name, parent, kind, e.mtime, e.size, e.hidden, false);
     }
     for (i, child) in node.children {
         flatten(child, base + i, idx);
@@ -92,8 +94,8 @@ pub fn list_dir(dir: &str, out: &mut Vec<RawEntry>) -> bool {
     for e in rd.flatten() {
         let Ok(ft) = e.file_type() else { continue };
         let name = e.file_name().to_string_lossy().into_owned();
-        let mtime = e.metadata().map(|m| crate::types::system_time_to_unix(m.modified())).unwrap_or(0);
-        out.push(RawEntry { hidden: name.starts_with('.'), is_dir: ft.is_dir(), link: ft.is_symlink(), mtime, name });
+        let (mtime, size) = e.metadata().map(|m| (crate::types::system_time_to_unix(m.modified()), if m.is_dir() { 0 } else { m.len() })).unwrap_or((0, 0));
+        out.push(RawEntry { hidden: name.starts_with('.'), is_dir: ft.is_dir(), link: ft.is_symlink(), mtime, size, name });
     }
     true
 }
@@ -162,11 +164,13 @@ pub mod win {
                     let reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0;
                     let link = reparse && matches!(data.dwReserved0, IO_REPARSE_TAG_MOUNT_POINT | IO_REPARSE_TAG_SYMLINK);
                     let name = String::from_utf16_lossy(name);
+                    let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY != 0;
                     out.push(RawEntry {
                         hidden: attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 || name.starts_with('.'),
-                        is_dir: attrs & FILE_ATTRIBUTE_DIRECTORY != 0,
+                        is_dir,
                         link,
                         mtime: filetime_to_unix(data.ftLastWriteTime),
+                        size: if is_dir { 0 } else { ((data.nFileSizeHigh as u64) << 32) | data.nFileSizeLow as u64 },
                         name,
                     });
                 }
@@ -228,5 +232,6 @@ mod tests {
         let id = (0..idx.len() as u32).find(|&i| idx.name(i) == "Invoice.pdf").unwrap();
         assert!(idx.path(id).ends_with(&format!("a{0}b{0}Invoice.pdf", std::path::MAIN_SEPARATOR)));
         assert!(idx.meta(id).mtime > 0);
+        assert_eq!(idx.meta(id).size, 1);
     }
 }

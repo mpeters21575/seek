@@ -17,11 +17,13 @@ pub const F_HIDDEN: u8 = 2;
 pub const F_ASCII: u8 = 4;
 pub const F_ROOT: u8 = 8;
 
-/// 24 bytes, no padding, so the whole array can be written and read as raw bytes.
+/// 32 bytes, no padding, so the whole array can be written and read as raw bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct Meta {
     pub mtime: i64,
+    /// File size in bytes (0 for folders).
+    pub size: u64,
     pub name_off: u32,
     pub parent: u32,
     pub name_len: u16,
@@ -186,6 +188,11 @@ impl Index {
     }
 
     pub fn push(&mut self, name: &str, parent: u32, kind: Kind, mtime: i64, hidden: bool, root: bool) -> u32 {
+        self.push_sized(name, parent, kind, mtime, 0, hidden, root)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_sized(&mut self, name: &str, parent: u32, kind: Kind, mtime: i64, size: u64, hidden: bool, root: bool) -> u32 {
         let id = self.meta.len() as u32;
         let name = truncate(name, u16::MAX as usize);
         let depth = if parent == NO_PARENT { 0 } else { self.meta[parent as usize].depth.saturating_add(1) };
@@ -202,6 +209,7 @@ impl Index {
         }
         self.meta.push(Meta {
             mtime,
+            size,
             name_off: self.names.len() as u32,
             parent,
             name_len: name.len() as u16,
@@ -295,6 +303,10 @@ impl Index {
 
     pub fn set_mtime(&mut self, id: u32, mtime: i64) {
         self.meta[id as usize].mtime = mtime;
+    }
+
+    pub fn set_size(&mut self, id: u32, size: u64) {
+        self.meta[id as usize].size = size;
     }
 
     /// Delete an entry and, for folders, everything below it.

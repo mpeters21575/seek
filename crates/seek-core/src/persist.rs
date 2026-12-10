@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::Path;
 
 const MAGIC: &[u8; 8] = b"SEEKIDX\0";
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 pub fn save_index(path: &Path, idx: &Index, fingerprint: u64) -> std::io::Result<()> {
     let compact;

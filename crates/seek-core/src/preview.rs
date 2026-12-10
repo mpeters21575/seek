@@ -126,6 +126,125 @@ fn file_preview(path: &str, ext: &str, len: u64) -> Preview {
     }
 }
 
+// ───────────────────────────── Quick Look ─────────────────────────────
+
+/// Full-size view of one item (Space in the launcher).
+#[derive(Serialize, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum QuickLook {
+    /// Nothing to show; the UI shows the badge text instead.
+    None { badge: String },
+    /// Whole text, up to [`QL_TEXT_BYTES`]. `mono` for code and plain text, not for prose from documents.
+    Text { text: String, truncated: bool, mono: bool },
+    /// Rendered by the web view itself from the file: `image`, `pdf`, `video` or `audio`.
+    Media { media: &'static str },
+    Folder { children: Vec<QlChild>, total: usize },
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct QlChild {
+    pub name: String,
+    pub folder: bool,
+    pub size: String,
+}
+
+const QL_TEXT_BYTES: usize = 1024 * 1024;
+const QL_CHILDREN: usize = 500;
+
+pub fn media_kind(ext_lower: &str) -> Option<&'static str> {
+    Some(match ext_lower {
+        e if image_mime(e).is_some() => "image",
+        "pdf" => "pdf",
+        "mp4" | "m4v" | "webm" | "mov" | "ogv" => "video",
+        "mp3" | "wav" | "m4a" | "aac" | "ogg" | "oga" | "opus" | "flac" => "audio",
+        _ => return None,
+    })
+}
+
+pub fn quick_look(path: &str, kind: Kind) -> QuickLook {
+    let none = |badge: &str| QuickLook::None { badge: badge.to_string() };
+    if kind == Kind::App {
+        return none("APP");
+    }
+    let Ok(md) = std::fs::metadata(path) else { return none("—") };
+    if md.is_dir() {
+        let mut children: Vec<QlChild> = Vec::new();
+        let mut total = 0;
+        if let Ok(rd) = std::fs::read_dir(path) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                total += 1;
+                if children.len() < QL_CHILDREN * 4 {
+                    let folder = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                    let size = if folder { String::new() } else { e.metadata().map(|m| crate::format::size(m.len())).unwrap_or_default() };
+                    children.push(QlChild { name, folder, size });
+                }
+            }
+        }
+        children.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        children.truncate(QL_CHILDREN);
+        return QuickLook::Folder { children, total };
+    }
+    let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = ext_upper(&name);
+    let lower = ext.to_lowercase();
+    if let Some(media) = media_kind(&lower) {
+        return QuickLook::Media { media };
+    }
+    if matches!(lower.as_str(), "docx" | "pptx" | "xlsx" | "odt") {
+        return match content::extract(Path::new(path), &lower) {
+            Some(text) => ql_text(collapse_blank_lines_all(&text), false),
+            None => none(&ext),
+        };
+    }
+    let Ok(f) = std::fs::File::open(path) else { return none(&ext) };
+    let mut buf = Vec::new();
+    if f.take(QL_TEXT_BYTES as u64 + 1).read_to_end(&mut buf).is_err() {
+        return none(&ext);
+    }
+    let truncated = buf.len() > QL_TEXT_BYTES;
+    buf.truncate(QL_TEXT_BYTES);
+    match content::decode_text(&buf, true) {
+        Some(text) if !text.trim().is_empty() => QuickLook::Text { text: text.replace('\t', "    "), truncated, mono: true },
+        _ => none(if ext.is_empty() { "·" } else { &ext }),
+    }
+}
+
+fn ql_text(text: String, mono: bool) -> QuickLook {
+    if text.trim().is_empty() {
+        return QuickLook::None { badge: "·".into() };
+    }
+    let truncated = text.len() > QL_TEXT_BYTES;
+    let mut end = text.len().min(QL_TEXT_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    QuickLook::Text { text: text[..end].to_string(), truncated, mono }
+}
+
+/// Like [`collapse_blank_lines`] without the preview-size cap.
+fn collapse_blank_lines_all(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut blank = 0;
+    for line in s.lines() {
+        let l = line.trim_end();
+        if l.trim().is_empty() {
+            blank += 1;
+            if blank > 1 {
+                continue;
+            }
+        } else {
+            blank = 0;
+        }
+        out.push_str(l);
+        out.push('\n');
+    }
+    out
+}
+
 fn collapse_blank_lines(s: &str) -> String {
     let mut out = String::with_capacity(s.len().min(TEXT_BYTES));
     let mut blank = 0;
@@ -188,6 +307,36 @@ mod tests {
         match fd.preview {
             Preview::Folder { children } => assert_eq!(children[0], Child { name: "sub".into(), folder: true }),
             p => panic!("{p:?}"),
+        }
+    }
+
+    #[test]
+    fn quick_look_kinds() {
+        let d = tempfile::tempdir().unwrap();
+        let code = d.path().join("main.rs");
+        std::fs::write(&code, "fn main() {\n\tprintln!(\"hi\");\n}\n").unwrap();
+        assert_eq!(quick_look(code.to_str().unwrap(), Kind::File), QuickLook::Text { text: "fn main() {\n    println!(\"hi\");\n}\n".into(), truncated: false, mono: true });
+
+        let big = d.path().join("big.log");
+        std::fs::write(&big, "x".repeat(QL_TEXT_BYTES + 10)).unwrap();
+        assert!(matches!(quick_look(big.to_str().unwrap(), Kind::File), QuickLook::Text { truncated: true, .. }));
+
+        for (f, m) in [("a.png", "image"), ("b.PDF", "pdf"), ("c.mp4", "video"), ("d.mp3", "audio")] {
+            let p = d.path().join(f);
+            std::fs::write(&p, b"x").unwrap();
+            assert_eq!(quick_look(p.to_str().unwrap(), Kind::File), QuickLook::Media { media: m });
+        }
+
+        let bin = d.path().join("blob.bin");
+        std::fs::write(&bin, [0u8, 1, 2]).unwrap();
+        assert_eq!(quick_look(bin.to_str().unwrap(), Kind::File), QuickLook::None { badge: "BIN".into() });
+
+        match quick_look(d.path().to_str().unwrap(), Kind::Folder) {
+            QuickLook::Folder { children, total } => {
+                assert_eq!(total, 7);
+                assert_eq!(children.iter().find(|c| c.name == "main.rs").unwrap().size, "31 bytes");
+            }
+            q => panic!("{q:?}"),
         }
     }
 
