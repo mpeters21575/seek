@@ -40,7 +40,8 @@ pub struct Details {
 /// Previews that parse a whole document (slow for large files).
 pub fn heavy_preview(path: &str) -> bool {
     let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    matches!(ext_upper(&name).to_lowercase().as_str(), "pdf" | "docx" | "pptx" | "xlsx" | "odt")
+    let ext = ext_upper(&name).to_lowercase();
+    matches!(ext.as_str(), "pdf" | "rtf") || content::office_family(&ext).is_some()
 }
 
 const MAX_IMAGE: u64 = 8 * 1024 * 1024;
@@ -117,7 +118,7 @@ fn file_preview(path: &str, ext: &str, len: u64) -> Preview {
             Err(_) => Preview::None,
         };
     }
-    if matches!(ext, "pdf" | "docx" | "pptx" | "xlsx" | "odt") {
+    if matches!(ext, "pdf" | "rtf") || content::office_family(ext).is_some() {
         if len > 40 * 1024 * 1024 {
             return Preview::None;
         }
@@ -223,12 +224,13 @@ pub fn quick_look(path: &str, kind: Kind) -> QuickLook {
     if let Some(media) = media_kind(&lower) {
         return QuickLook::Media { media };
     }
-    if matches!(lower.as_str(), "docx" | "pptx" | "xlsx") && md.len() <= 100 * 1024 * 1024 {
+    let family = content::office_family(&lower);
+    if matches!(family, Some("docx" | "pptx" | "xlsx")) && md.len() <= 100 * 1024 * 1024 {
         if let Some(doc) = crate::office::render(Path::new(path), &lower).filter(|d| !d.blocks.is_empty()) {
             return QuickLook::Doc { blocks: doc.blocks, truncated: doc.truncated };
         }
     }
-    if matches!(lower.as_str(), "docx" | "pptx" | "xlsx" | "odt") {
+    if family.is_some() || lower == "rtf" {
         return match content::extract(Path::new(path), &lower) {
             Some(text) => ql_text(collapse_blank_lines_all(&text), false),
             None => none(&ext),

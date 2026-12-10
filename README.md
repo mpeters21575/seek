@@ -16,6 +16,11 @@ Files, folders, apps and the text inside your documents, in milliseconds.
 
 </div>
 
+<p align="center">
+  <a href="docs/promo/seek-promo.mp4"><img src="docs/promo/poster.jpg" width="270" alt="Watch the 30-second Seek video (with sound)"></a><br>
+  <sub>▶ <a href="docs/promo/seek-promo.mp4">Watch the 30-second video</a> (with sound)</sub>
+</p>
+
 On a Mac you press ⌘ Space and your file appears. On Windows the Start-menu search is
 slow, mixes in Bing results and can't find half your files. **Seek** is the
 Spotlight-style launcher Windows never shipped: one hotkey, instant results, a real
@@ -26,7 +31,7 @@ preview, and nothing sent anywhere.
 | | |
 |---|---|
 | ⚡ **Instant** | Every file, folder and app is held in a compact in-memory index. Results update on every keystroke in about **2 ms**, typos forgiven (`invc` finds *Invoice*). |
-| 📄 **Searches inside documents** | PDF, Word, PowerPoint, Excel, ODT, Markdown and ~80 code formats: whole documents, not just names. |
+| 📄 **Searches inside documents** | PDF, Word, Excel, PowerPoint (including macro and template files), OpenDocument, RTF, Markdown and ~80 code formats: whole documents, not just names. |
 | 👁 **Quick Look** | Press **Space** on any result: PDFs, images, video, audio, code, and **Word, Excel and PowerPoint laid out** with headings, tables and pictures. Office does not need to be installed. |
 | 🧩 **Duplicates spotted** | Files with the same name and size fold into one row with a **"3 copies"** badge and every location listed. |
 | 🔎 **Precise when you need it** | `finance inv` searches the folder path too, `invoice .pdf` keeps only PDFs, `docs/rep` searches inside matching folders. |
@@ -144,7 +149,7 @@ Seek sits in the tray all day, so stability got the same attention as speed:
 
 ```
 crates/seek-core   the engine, 100% Rust: index, matcher, walker, watcher,
-                   document index, PDF/Office readers, previews (49 tests)
+                   document index, PDF/Office readers, previews (50 tests)
 crates/seek-app    Tauri 2 shell: windows, global hotkey, tray, installer hooks;
                    ui/ is plain HTML/CSS/JS, no framework, no build step
 ```
@@ -186,7 +191,10 @@ Quick Look shows the whole file:
 - **Word, Excel and PowerPoint laid out**: headings, bold/italic/underline, bullet lists,
   tables and pictures; every sheet as a grid with column letters; every slide as a card.
   Seek reads the files itself, so Office doesn't need to be installed.
-- The text of ODT files.
+- Macro-enabled, template and slideshow files (`.docm`, `.dotx`, `.xlsm`, `.xltx`, `.pptm`,
+  `.ppsx`, `.potx`…) are laid out the same way.
+- The text of OpenDocument (`.odt`, `.ods`, `.odp`) and RTF files.
+- Not previewed: the old binary Office formats (`.doc`, `.xls`, `.ppt`, from before 2007).
 - A folder's contents with sizes.
 
 The web view may only load the file you are looking at, nothing else on disk.
@@ -312,7 +320,7 @@ Numbers for all of this are in [Benchmarks](#benchmarks).
   - Microsoft Store apps come from `Get-StartApps` in the background and launch through
     `shell:AppsFolder`.
 - **Search inside documents.**
-  - An inverted word index over PDF, DOCX, PPTX, XLSX, ODT, Markdown, text and about
+  - An inverted word index over PDF, Word, Excel and PowerPoint (incl. macro/template files), OpenDocument, RTF, Markdown, text and about
     80 code formats.
   - camelCase is split: `InvoiceService` matches "service".
   - Extraction results are cached by modified time, so only changed files are re-read.
@@ -348,6 +356,8 @@ Skip-list entries:
 
 ## Known limits
 
+- **Old Office formats** (`.doc`, `.xls`, `.ppt`, Office 97–2003) are found by name but not
+  previewed or searched inside; save them as `.docx`/`.xlsx`/`.pptx` to get both.
 - **Reading the NTFS Master File Table** (how *Everything* indexes a drive in about a second)
   needs administrator rights, so Seek uses the directory walker. A small elevated helper
   service would be the next step if first-run time on big drives matters.

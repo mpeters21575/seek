@@ -75,11 +75,39 @@ pub struct Doc {
     pub truncated: bool,
 }
 
+impl Doc {
+    /// The text of the document: headings, paragraphs, table cells and slide or sheet titles.
+    pub fn plain_text(&self) -> String {
+        let mut s = String::new();
+        for b in &self.blocks {
+            match b {
+                Block::H { runs, .. } | Block::P { runs, .. } => {
+                    runs.iter().for_each(|r| s.push_str(&r.text));
+                    s.push('\n');
+                }
+                Block::Table { rows, .. } => {
+                    for row in rows {
+                        s.push_str(&row.join(" "));
+                        s.push('\n');
+                    }
+                }
+                Block::Section { title } => {
+                    s.push_str(title);
+                    s.push('\n');
+                }
+                Block::Img { .. } => {}
+            }
+        }
+        s
+    }
+}
+
 /// Structured contents of a .docx, .xlsx or .pptx; `None` if unreadable (the caller falls back to text).
 pub fn render(path: &Path, ext_lower: &str) -> Option<Doc> {
+    let family = crate::content::office_family(ext_lower)?;
     let mut z = Zip::open(path)?;
     let mut out = Out::default();
-    match ext_lower {
+    match family {
         "docx" => docx(&mut z, &mut out)?,
         "xlsx" => xlsx(&mut z, &mut out)?,
         "pptx" => pptx(&mut z, &mut out)?,
