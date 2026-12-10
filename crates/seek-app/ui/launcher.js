@@ -290,12 +290,11 @@
     return svg;
   }
 
-  // Where the other copies are: shown under the selected row. Double-click opens one.
+  // Where the copies are: always listed under their row. Double-click opens one.
   function copiesEl(h, i) {
     const box = document.createElement('div');
     box.className = 'copies';
     box.dataset.i = i;
-    box.hidden = i !== sel;
     for (const c of h.copies) {
       const line = document.createElement('div');
       line.className = 'copy';
@@ -305,10 +304,6 @@
       box.appendChild(line);
     }
     return box;
-  }
-
-  function showCopies() {
-    for (const c of results.querySelectorAll('.copies')) c.hidden = Number(c.dataset.i) !== sel;
   }
 
   // ── selection & preview pane ──────────────────────────────────
@@ -322,7 +317,6 @@
     sel = i;
     rows[sel]?.classList.add('on');
     rows[sel]?.setAttribute('aria-selected', 'true');
-    showCopies();
     scrollToSel();
     showSelection();
     if (qlOpen) scheduleQuickLook();
@@ -335,7 +329,7 @@
     const prev = row.previousElementSibling;
     (prev && prev.classList.contains('group-head') ? prev : row).scrollIntoView({ block: 'nearest' });
     const next = row.nextElementSibling;
-    if (next && next.classList.contains('copies') && !next.hidden) next.scrollIntoView({ block: 'nearest' });
+    if (next && next.classList.contains('copies')) next.scrollIntoView({ block: 'nearest' });
     row.scrollIntoView({ block: 'nearest' });
   }
 
