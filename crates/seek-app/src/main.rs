@@ -51,6 +51,12 @@ struct AppState {
     update: Mutex<Option<update::Available>>,
     /// An update is being downloaded and installed.
     updating: std::sync::atomic::AtomicBool,
+    /// When the update check last ran (`None`: not yet; the first one runs shortly after start).
+    update_checked: Mutex<Option<std::time::Instant>>,
+    /// An update check is running.
+    update_checking: std::sync::atomic::AtomicBool,
+    /// Why the last update check failed (`None`: it worked or none ran yet).
+    update_error: Mutex<Option<String>>,
     /// This process was started by an update (shown once in the launcher).
     just_updated: bool,
     /// Launcher window size (logical px) as the user last resized it.
@@ -130,6 +136,7 @@ fn show_launcher(app: &AppHandle) {
         win::force_foreground(raw);
     }
     let _ = w.emit("seek://shown", ());
+    recheck_update_if_stale(app);
 }
 
 fn hide_launcher(app: &AppHandle) {
@@ -646,6 +653,8 @@ async fn rescan(state: State<'_, AppState>, full: Option<bool>) -> Result<(), St
 /// First check shortly after start (not during login rush), then every few hours.
 const UPDATE_FIRST_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
 const UPDATE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+/// Opening the launcher checks again in the background when the last check is older than this.
+const UPDATE_RECHECK_ON_SHOW: std::time::Duration = std::time::Duration::from_secs(3600);
 
 fn start_update_checks(app: &AppHandle) {
     let app = app.clone();
@@ -653,15 +662,107 @@ fn start_update_checks(app: &AppHandle) {
         update::clean_up();
         std::thread::sleep(UPDATE_FIRST_CHECK);
         loop {
-            if app.state::<AppState>().engine.settings().updates_on() {
-                match update::check() {
-                    Ok(found) => set_update(&app, found),
-                    Err(e) => log::info!("update check: {e}"),
-                }
-            }
+            check_for_update(&app, false);
             std::thread::sleep(UPDATE_INTERVAL);
         }
     });
+}
+
+/// One update check (blocking), unless a check is already running or updates are off:
+/// `disable_updates` always wins; "Check for updates" off only stops the automatic checks
+/// (`manual`: the Check now button in Settings).
+fn check_for_update(app: &AppHandle, manual: bool) {
+    use std::sync::atomic::Ordering;
+    let state = app.state::<AppState>();
+    let settings = state.engine.settings();
+    let allowed = if manual { !settings.disable_updates } else { settings.updates_on() };
+    if !allowed || state.update_checking.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = app.emit("seek://update-status", update_status(app));
+    match update::check() {
+        Ok(found) => {
+            *state.update_error.lock() = None;
+            set_update(app, found);
+        }
+        Err(e) => {
+            log::info!("update check: {e}");
+            *state.update_error.lock() = Some(e);
+        }
+    }
+    // Failed checks count too, so an offline PC doesn't retry on every open.
+    *state.update_checked.lock() = Some(std::time::Instant::now());
+    state.update_checking.store(false, Ordering::SeqCst);
+    let _ = app.emit("seek://update-status", update_status(app));
+}
+
+/// What the Updates section in Settings shows.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateStatus {
+    version: &'static str,
+    /// `disable_updates = true` in settings.toml: no checks, no installs.
+    disabled: bool,
+    checking: bool,
+    /// Seconds since the last check; `None`: none yet.
+    checked_secs_ago: Option<u64>,
+    available: Option<update::Available>,
+    /// Why the last check failed.
+    error: Option<String>,
+    installing: bool,
+}
+
+fn update_status(app: &AppHandle) -> UpdateStatus {
+    use std::sync::atomic::Ordering;
+    let state = app.state::<AppState>();
+    let checked_secs_ago = state.update_checked.lock().map(|t| t.elapsed().as_secs());
+    let available = state.update.lock().clone();
+    let error = state.update_error.lock().clone();
+    UpdateStatus {
+        version: env!("CARGO_PKG_VERSION"),
+        disabled: state.engine.settings().disable_updates,
+        checking: state.update_checking.load(Ordering::SeqCst),
+        checked_secs_ago,
+        available,
+        error,
+        installing: state.updating.load(Ordering::SeqCst),
+    }
+}
+
+#[tauri::command]
+async fn get_update_status(app: AppHandle) -> Result<UpdateStatus, String> {
+    Ok(update_status(&app))
+}
+
+/// "Check now" in Settings; works with "Check for updates" off, not with `disable_updates`.
+#[tauri::command]
+async fn check_updates_now(app: AppHandle) -> Result<UpdateStatus, String> {
+    let h = app.clone();
+    tauri::async_runtime::spawn_blocking(move || check_for_update(&h, true)).await.map_err(|e| e.to_string())?;
+    Ok(update_status(&app))
+}
+
+/// The links in Settings → Updates & about. Only these fixed pages: the web view never
+/// gets to open an address of its choosing.
+#[tauri::command]
+async fn open_link(app: AppHandle, which: String) -> Result<(), String> {
+    let url = match which.as_str() {
+        "author" => "https://github.com/mpeters21575".to_string(),
+        "project" => "https://github.com/mpeters21575/seek".to_string(),
+        "releases" => app.state::<AppState>().update.lock().as_ref().map_or_else(|| "https://github.com/mpeters21575/seek/releases".to_string(), |a| a.url.clone()),
+        _ => return Err("unknown link".into()),
+    };
+    tauri::async_runtime::spawn_blocking(move || seek_core::actions::open(&url)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+}
+
+/// On opening the launcher: check again in the background if the last check is over an hour old
+/// (the 6-hourly check alone would leave a release unseen for hours).
+fn recheck_update_if_stale(app: &AppHandle) {
+    let stale = app.state::<AppState>().update_checked.lock().is_some_and(|t| t.elapsed() >= UPDATE_RECHECK_ON_SHOW);
+    if stale {
+        let app = app.clone();
+        std::thread::spawn(move || check_for_update(&app, false));
+    }
 }
 
 fn set_update(app: &AppHandle, found: Option<update::Available>) {
@@ -739,6 +840,7 @@ async fn run_update(app: AppHandle) -> Result<(), String> {
         Err(e) => {
             log::error!("update failed: {e}");
             state.updating.store(false, Ordering::SeqCst);
+            let _ = app.emit("seek://update-status", update_status(&app));
             Err(e)
         }
     }
@@ -910,6 +1012,9 @@ fn main() {
                 double_tap: Mutex::new(None),
                 update: Mutex::new(None),
                 updating: Default::default(),
+                update_checked: Mutex::new(None),
+                update_checking: Default::default(),
+                update_error: Mutex::new(None),
                 just_updated: after_update.is_some(),
                 launcher_size: Mutex::new((WIN_W, WIN_H)),
             });
@@ -978,6 +1083,9 @@ fn main() {
             set_autostart,
             rescan,
             update_info,
+            get_update_status,
+            check_updates_now,
+            open_link,
             install_update,
             just_updated
         ])

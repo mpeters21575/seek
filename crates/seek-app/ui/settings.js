@@ -44,7 +44,7 @@
     preview: 'Shows a panel next to the results with details about the selected item, such as its size, date and a small preview.',
     clear_on_close: 'Every time you open Seek, the search box starts empty. Turn it off to see your last search again.',
     autostart: 'Seek starts by itself when you turn on your computer, so the hotkey works right away.',
-    check_updates: 'Seek checks now and then whether a newer version exists and offers it in the launcher. Nothing changes until you click to install.',
+    check_updates: 'Seek checks now and then whether a newer version exists and offers it in the launcher. Nothing changes until you click to install. "Check now" works even when this is off.',
     roots: 'The folders and drives Seek looks through. Only things stored here show up in your searches.',
     skip: 'Folders, names or file types Seek leaves out of its search. Type one and press Enter to add it, for example *.tmp.',
     index_dir: 'Where Seek keeps its own list of your files. Change it to keep that list on another drive. Your own files are not moved.',
@@ -173,9 +173,13 @@
     $('behavior').replaceChildren(
       ...BEHAVIOR.map(([id, label, sub]) => toggle(id, label, sub, s[id], () => save((n) => (n[id] = !n[id])))),
       toggle('autostart', startLabel, 'Waits in the tray, ready for the hotkey', !!st.autostart, flipAutostart),
-      // Turned off in settings.toml (disable_updates): no switch to suggest otherwise.
-      ...(s.disable_updates ? [] : [toggle('check_updates', 'Check for updates', `Offers new versions in the launcher · this is Seek ${st.version}`, s.check_updates, () => save((n) => (n.check_updates = !n.check_updates)))]),
     );
+
+    // Updates & about. Turned off in settings.toml (disable_updates): no switch to suggest otherwise.
+    $('update-opts').replaceChildren(
+      ...(s.disable_updates ? [] : [toggle('check_updates', 'Check automatically', 'At start, every 6 hours and when you open Seek', s.check_updates, () => save((n) => (n.check_updates = !n.check_updates)))]),
+    );
+    renderUpdate();
 
     // Index
     $('roots').replaceChildren(
@@ -551,6 +555,115 @@
     },
     true,
   );
+
+  // ── Updates & about ───────────────────────────────────────────
+  let upd = null; // UpdateStatus from Rust
+  let updAt = 0; // when `upd` arrived (for "checked … ago")
+  let updProgress = null; // download percentage while installing
+  let updFailed = null; // why the last install failed
+  function ago(secs) {
+    if (secs < 60) return 'just now';
+    if (secs < 3600) return Math.floor(secs / 60) + ' min ago';
+    const h = Math.floor(secs / 3600);
+    return h === 1 ? '1 hour ago' : h + ' hours ago';
+  }
+  function setUpdate(u) {
+    upd = u;
+    updAt = Date.now();
+    renderUpdate();
+  }
+  function renderUpdate() {
+    if (!upd) return;
+    $('ver-name').textContent = 'Seek ' + upd.version;
+    const status = $('ver-status');
+    const btn = $('ver-action');
+    status.replaceChildren();
+    let text = '';
+    let cls = '';
+    let action = null; // [label, primary]
+    if (upd.disabled) {
+      text = 'Updates are turned off on this computer (disable_updates in settings.toml)';
+    } else if (upd.installing || updProgress != null) {
+      text = updProgress >= 100 ? 'Restarting…' : `Downloading Seek ${upd.available?.version || ''}… ${updProgress ?? 0}%`;
+      cls = 'new';
+      action = ['Updating…', true];
+    } else if (upd.checking) {
+      text = 'Checking for updates…';
+      action = ['Checking…', false];
+    } else if (upd.available && updFailed) {
+      text = `Update failed: ${updFailed}`;
+      cls = 'error';
+      action = ['Try again', true];
+    } else if (upd.available) {
+      text = `Seek ${upd.available.version} is available`;
+      cls = 'new';
+      action = [upd.available.canInstall ? 'Update now' : 'Download', true];
+    } else if (upd.error) {
+      text = `Couldn't check: ${upd.error}`;
+      cls = 'error';
+      action = ['Try again', false];
+    } else if (upd.checkedSecsAgo != null) {
+      text = 'Up to date · checked ' + ago(upd.checkedSecsAgo + Math.floor((Date.now() - updAt) / 1000));
+      cls = 'ok';
+      action = ['Check now', false];
+    } else {
+      text = 'Not checked yet';
+      action = ['Check now', false];
+    }
+    status.className = 'ver-status' + (cls ? ' ' + cls : '');
+    status.append(text);
+    if (upd.available && !upd.disabled) {
+      const notes = el('a', 'link', "What's new");
+      notes.href = '#';
+      notes.addEventListener('click', (e) => {
+        e.preventDefault();
+        invoke('open_link', { which: 'releases' });
+      });
+      status.append(notes);
+    }
+    btn.hidden = !action;
+    if (action) {
+      btn.textContent = action[0];
+      btn.className = 'reindex' + (action[1] ? ' primary' : '');
+      btn.disabled = action[0].endsWith('…');
+    }
+  }
+  $('ver-action').addEventListener('click', async () => {
+    if (!upd || upd.disabled) return;
+    if (upd.available) {
+      updFailed = null;
+      if (upd.available.canInstall) updProgress = 0;
+      renderUpdate();
+      try {
+        await invoke('install_update');
+      } catch (e) {
+        updProgress = null;
+        updFailed = String(e);
+        renderUpdate();
+      }
+      return;
+    }
+    updFailed = null;
+    setUpdate({ ...upd, checking: true, error: null });
+    try {
+      setUpdate(await invoke('check_updates_now'));
+    } catch (e) {
+      setUpdate({ ...upd, checking: false, error: String(e) });
+    }
+  });
+  for (const [id, which] of [['link-author', 'author'], ['link-project', 'project']]) {
+    $(id).addEventListener('click', (e) => {
+      e.preventDefault();
+      invoke('open_link', { which });
+    });
+  }
+  listen('seek://update-status', (e) => setUpdate(e.payload));
+  listen('seek://update-progress', (e) => {
+    updProgress = e.payload;
+    renderUpdate();
+  });
+  setInterval(renderUpdate, 30000); // keeps "checked … ago" current
+  invoke('get_update_status').then(setUpdate);
 
   invoke('get_state').then((s) => {
     st = s;

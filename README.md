@@ -412,8 +412,9 @@ first run: choose *More info → Run anyway*. Only a code-signing certificate re
 
 #### Updates
 
-Seek updates itself, without running an installer. Every few hours (first about 30 seconds
-after start) it asks GitHub for the latest release. When that is newer, the launcher shows
+Seek updates itself, without running an installer. About 30 seconds after start, every 6 hours,
+and when you open the launcher more than an hour after the last check, it asks GitHub (in the
+background) for the latest release. When that is newer, the launcher shows
 **Update to Seek x.y.z** next to the logo, and the tray menu gets the same entry. Click it and Seek:
 
 1. downloads `Seek.exe` from the release into its own folder, as `Seek.exe.new`,
@@ -426,8 +427,9 @@ after start) it asks GitHub for the latest release. When that is newer, the laun
 
 Settings, history and the index are untouched, and for an installed Seek the version in
 *Settings → Apps* is updated too. It works for the portable copy as well, as long as its folder
-is writable. Turn the check off with **Check for updates** in Settings; Seek then makes no
-network requests at all.
+is writable. *Settings → Updates & about* shows the version you have, when Seek last checked
+and whether a newer one is out, with **Check now** and **Update now**. Turn the automatic checks
+off with **Check automatically**; Seek then only contacts GitHub when you press *Check now*.
 
 **Signed updates.** Every release carries `Seek.exe.minisig`, a
 [minisign](https://jedisct1.github.io/minisign/) (Ed25519) signature made in the release
@@ -493,8 +495,9 @@ benchmark: `cargo run --release -p seek-core --example bench -- C:\Users\you`.
 
 Settings mirrors the design:
 - **Hotkey:** recorder, presets, and **double-tap Ctrl** through a low-level keyboard hook.
-- **Behaviour:** fuzzy matching, rank by recent use, preview pane, clear on close, start with Windows,
-  check for updates.
+- **Behaviour:** fuzzy matching, rank by recent use, preview pane, clear on close, start with Windows.
+- **Updates & about:** the installed version, update status with *Check now* / *Update now*,
+  automatic checks on or off, and who made Seek.
 - **Index:** folders to index, skip list (type an entry and press ↵, × removes one),
   **Store index in** (any folder; the index files are moved there, nothing is re-read),
   hidden files, other drives, document contents, **Re-index now** (quick) and **Full rebuild**.
