@@ -20,6 +20,8 @@ pub struct Settings {
     pub recency: bool,
     pub preview: bool,
     pub clear_on_close: bool,
+    /// Look for a new release on GitHub now and then, and offer it in the launcher.
+    pub check_updates: bool,
     /// Result grouping: `none` | `folder` | `type` | `size`.
     pub group: String,
     /// Logo: launcher header, tray and window icon (PNG or ICO, copied next to
@@ -61,6 +63,7 @@ impl Default for Settings {
             recency: true,
             preview: true,
             clear_on_close: false,
+            check_updates: true,
             group: "none".into(),
             icon: String::new(),
             brand_name: String::new(),

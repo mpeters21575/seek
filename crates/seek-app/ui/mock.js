@@ -43,7 +43,7 @@
   const state = {
     settings: {
       hotkey: ['Ctrl', 'Space'], theme: 'dark', accent: '#f2b35a', density: 'comfortable',
-      fuzzy: true, recency: true, preview: true, clear_on_close: false, group: 'none', icon: '', brand_name: '', custom_accent: '',
+      fuzzy: true, recency: true, preview: true, clear_on_close: false, check_updates: true, group: 'none', icon: '', brand_name: '', custom_accent: '',
       index: { roots: ['~', 'D:\\'], skip: ['node_modules', '.git', 'bin/obj', '~/AppData/Local/Temp', '*.tmp'], contents: true, hidden: false, external: true, dir: '' },
     },
     settingsFile: '~\\AppData\\Roaming\\Seek\\settings.toml',
@@ -52,6 +52,7 @@
     status: { indexed: 412803, scanning: false, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~', 'D:\\'] },
     platform: 'windows',
     autostart: true,
+    version: '0.5.1',
   };
   const listeners = {};
   const emit = (ev, payload) => (listeners[ev] || []).forEach((cb) => cb({ payload }));
@@ -141,6 +142,16 @@
       case 'icon_data': return null;
       case 'open_index_folder': return null;
       case 'rescan': return null;
+      // Preview-only: ?update=1 shows the new-version notice.
+      case 'update_info': return new URLSearchParams(location.search).get('update') ? { version: '0.6.0', url: '#', canInstall: true } : null;
+      case 'install_update': {
+        for (let p = 0; p <= 100; p += 20) {
+          await new Promise((r) => setTimeout(r, 250));
+          emit('seek://update-progress', p);
+        }
+        return null;
+      }
+      case 'just_updated': return false;
       case 'copy_path': return null;
       case 'open_with': return null;
       case 'rename_item': {

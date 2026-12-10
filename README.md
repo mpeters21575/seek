@@ -223,6 +223,25 @@ Download `Seek_0.5.1_x64-setup.exe` (from the GitHub release, or `dist/` after a
 The installer is unsigned, so Windows shows *Unknown publisher* and SmartScreen warns on
 first run: choose *More info → Run anyway*. Only a code-signing certificate removes this.
 
+### Updates
+
+Seek updates itself, without running an installer. Every few hours (first about 30 seconds
+after start) it asks GitHub for the latest release. When that is newer, the launcher shows
+**Update to Seek x.y.z** next to the logo, and the tray menu gets the same entry. Click it and Seek:
+
+1. downloads `Seek.exe` from the release into its own folder, as `Seek.exe.new`,
+2. checks the size and the SHA-256 that GitHub publishes for the file, and that it is a Windows program,
+3. renames the running `Seek.exe` to `Seek.exe.old` and puts the new one in its place (if
+   anything fails, the old one is put back and the notice says why),
+4. starts the new version and quits; the new version waits for the old one to close, opens the
+   launcher with *Updated to Seek x.y.z* and deletes `Seek.exe.old`.
+
+Settings, history and the index are untouched, and for an installed Seek the version in
+*Settings → Apps* is updated too. It works for the portable copy as well, as long as its folder
+is writable. Turn the check off with **Check for updates** in Settings; Seek then makes no
+network requests at all. The download is not code-signed: trust comes from HTTPS and GitHub's
+checksum, so whoever can publish releases on this repository can ship code to every user.
+
 ### Portable
 
 Unzip `Seek-windows-x64.zip` anywhere, keep `Seek.exe` and `WebView2Loader.dll` together,
@@ -335,11 +354,13 @@ Numbers for all of this are in [Benchmarks](#benchmarks).
 | Open history | `%APPDATA%\Seek\history.json` |
 | Logo (a copy) | `%APPDATA%\Seek\custom-icon-….png` / `.ico` |
 | Index caches | `%LOCALAPPDATA%\SeekIndex\index.bin`, `content.bin`, `content.idx` (or the folder set in *Store index in*) |
+| Update in progress | `Seek.exe.new` / `Seek.exe.old` next to `Seek.exe` (removed after the update) |
 | Log (each run, max 4 MB) | `%LOCALAPPDATA%\SeekIndex\seek.log` |
 
 Settings mirrors the design:
 - **Hotkey:** recorder, presets, and **double-tap Ctrl** through a low-level keyboard hook.
-- **Behaviour:** fuzzy matching, rank by recent use, preview pane, clear on close, start with Windows.
+- **Behaviour:** fuzzy matching, rank by recent use, preview pane, clear on close, start with Windows,
+  check for updates.
 - **Index:** folders to index, skip list (type an entry and press ↵, × removes one),
   **Store index in** (any folder; the index files are moved there, nothing is re-read),
   hidden files, other drives, document contents, **Re-index now** (quick) and **Full rebuild**.
