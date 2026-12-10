@@ -3687,7 +3687,7 @@ dependencies = [
 
 [[package]]
 name = "seek"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -3714,7 +3714,7 @@ dependencies = [
 
 [[package]]
 name = "seek-core"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",

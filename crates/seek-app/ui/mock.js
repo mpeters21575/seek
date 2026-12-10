@@ -52,7 +52,7 @@
     status: { indexed: 412803, scanning: false, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~', 'D:\\', 'L:\\', 'Z:\\'], drives: ['L:\\', 'Z:\\'] },
     platform: 'windows',
     autostart: true,
-    version: '0.5.1',
+    version: '0.6.0',
   };
   // Preview-only: ?indexing=1 shows the launcher while the indexer is running.
   if (new URLSearchParams(location.search).get('indexing')) Object.assign(state.status, { scanning: true, indexed: 128442 });
@@ -145,7 +145,7 @@
       case 'open_index_folder': return null;
       case 'rescan': return null;
       // Preview-only: ?update=1 shows the new-version notice.
-      case 'update_info': return new URLSearchParams(location.search).get('update') ? { version: '0.6.0', url: '#', canInstall: true } : null;
+      case 'update_info': return new URLSearchParams(location.search).get('update') ? { version: '0.7.0', url: '#', canInstall: true } : null;
       case 'install_update': {
         for (let p = 0; p <= 100; p += 20) {
           await new Promise((r) => setTimeout(r, 250));
