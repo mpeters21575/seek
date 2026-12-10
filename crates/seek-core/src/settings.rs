@@ -22,6 +22,11 @@ pub struct Settings {
     pub clear_on_close: bool,
     /// Look for a new release on GitHub now and then, and offer it in the launcher.
     pub check_updates: bool,
+    /// Hidden (not in the Settings window, only written when on): `disable_updates = true`
+    /// in settings.toml turns updates off completely, for machines where IT handles them.
+    /// Seek then neither checks nor installs, and the Settings window can't undo it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub disable_updates: bool,
     /// Result grouping: `none` | `folder` | `type` | `size`.
     pub group: String,
     /// Logo: launcher header, tray and window icon (PNG or ICO, copied next to
@@ -64,6 +69,7 @@ impl Default for Settings {
             preview: true,
             clear_on_close: false,
             check_updates: true,
+            disable_updates: false,
             group: "none".into(),
             icon: String::new(),
             brand_name: String::new(),
@@ -94,7 +100,16 @@ impl Default for IndexSettings {
     }
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 impl Settings {
+    /// Looking for and installing updates is allowed and switched on.
+    pub fn updates_on(&self) -> bool {
+        self.check_updates && !self.disable_updates
+    }
+
     pub fn load(path: &Path) -> Settings {
         let mut s = match std::fs::read_to_string(path) {
             Ok(text) => toml::from_str(&text).unwrap_or_else(|e| {
@@ -257,6 +272,16 @@ mod tests {
         assert_eq!(s.theme, "light");
         assert!(s.index.hidden);
         assert_eq!(s.index.roots, vec!["~".to_string()]);
+    }
+
+    #[test]
+    fn disable_updates_is_hidden_until_set() {
+        let text = toml::to_string_pretty(&Settings::default()).unwrap();
+        assert!(!text.contains("disable_updates"), "not written while off");
+        let s: Settings = toml::from_str("disable_updates = true\n").unwrap();
+        assert!(s.disable_updates && s.check_updates && !s.updates_on());
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert!(back.disable_updates, "kept when settings are saved again");
     }
 
     #[test]

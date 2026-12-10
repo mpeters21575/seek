@@ -138,7 +138,8 @@
     $('behavior').replaceChildren(
       ...BEHAVIOR.map(([id, label, sub]) => toggle(id, label, sub, s[id], () => save((n) => (n[id] = !n[id])))),
       toggle('autostart', startLabel, 'Waits in the tray, ready for the hotkey', !!st.autostart, flipAutostart),
-      toggle('check_updates', 'Check for updates', `Offers new versions in the launcher · this is Seek ${st.version}`, s.check_updates, () => save((n) => (n.check_updates = !n.check_updates))),
+      // Turned off in settings.toml (disable_updates): no switch to suggest otherwise.
+      ...(s.disable_updates ? [] : [toggle('check_updates', 'Check for updates', `Offers new versions in the launcher · this is Seek ${st.version}`, s.check_updates, () => save((n) => (n.check_updates = !n.check_updates)))]),
     );
 
     // Index

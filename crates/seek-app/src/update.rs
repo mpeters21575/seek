@@ -3,10 +3,18 @@
 //! Every release on GitHub also carries the bare program, `Seek.exe` (Seek is one
 //! file: the UI is built into it). Seek asks GitHub for the latest release now and
 //! then; when it is newer, the launcher shows a notice. Clicking it downloads the
-//! new exe next to the running one, checks its size and SHA-256 against what GitHub
-//! reports, swaps the files (Windows lets a running exe be renamed, not overwritten)
-//! and starts the new version, which waits for the old one to quit.
+//! new exe next to the running one, checks it, swaps the files (Windows lets a running
+//! exe be renamed, not overwritten) and starts the new version, which waits for the old
+//! one to quit.
+//!
+//! The check that matters is the signature: every release carries `Seek.exe.minisig`,
+//! made in the release workflow with a secret key only the maintainer holds
+//! (`crates/seek-sign`). Its public key is built into Seek (`update-key.pub`), and its
+//! signed comment names the version, so neither a tampered download, a fake release,
+//! nor an older signed exe passed off as newer gets installed. Size, SHA-256 and the
+//! `MZ` header are checked too. Anything missing means no update: it fails closed.
 
+use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -17,8 +25,15 @@ const LATEST: &str = "https://api.github.com/repos/mpeters21575/seek/releases/la
 pub const ASSET: &str = "Seek.exe";
 /// Command-line flag for the new version: wait for this process id to exit first.
 pub const AFTER_UPDATE: &str = "--after-update";
+/// Release asset with the minisign signature of [`ASSET`].
+pub const SIGNATURE: &str = "Seek.exe.minisig";
 /// No real Seek.exe is this large; stops a runaway download.
 const MAX_EXE: u64 = 200 * 1024 * 1024;
+/// A minisign signature file is a few hundred bytes.
+const MAX_SIGNATURE: u64 = 4096;
+/// Public half of the release signing key (`cargo run -p seek-sign -- keygen`).
+/// Empty: this build can't verify updates, so it never installs one.
+const PUBLIC_KEY: &str = include_str!("../update-key.pub");
 
 pub fn current() -> semver::Version {
     semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo version is semver")
@@ -39,7 +54,10 @@ pub struct Available {
     size: u64,
     /// Lower-case hex, from GitHub's `sha256:…` asset digest.
     #[serde(skip)]
-    sha256: Option<String>,
+    sha256: String,
+    /// Download URL of [`SIGNATURE`].
+    #[serde(skip)]
+    signature: String,
 }
 
 #[derive(Deserialize)]
@@ -99,15 +117,15 @@ fn newer(r: Release, now: &semver::Version) -> Option<Available> {
     if &v <= now || !v.pre.is_empty() {
         return None;
     }
+    let signature = r.assets.iter().find(|a| a.name.eq_ignore_ascii_case(SIGNATURE)).map(|a| a.browser_download_url.clone());
     let asset = r.assets.into_iter().find(|a| a.name.eq_ignore_ascii_case(ASSET))?;
-    Some(Available {
-        version: v.to_string(),
-        url: r.html_url,
-        can_install: cfg!(windows),
-        download: asset.browser_download_url,
-        size: asset.size,
-        sha256: asset.digest.and_then(|d| d.strip_prefix("sha256:").map(|h| h.to_ascii_lowercase())),
-    })
+    let sha256 = asset.digest.as_deref().and_then(|d| d.strip_prefix("sha256:")).map(|h| h.to_ascii_lowercase());
+    // Unsigned or without a digest: not offered at all (an update that can only fail is noise).
+    let (Some(signature), Some(sha256)) = (signature, sha256) else {
+        log::warn!("release {} has no signature or checksum for {ASSET}; ignoring it", r.tag_name);
+        return None;
+    };
+    Some(Available { version: v.to_string(), url: r.html_url, can_install: cfg!(windows), download: asset.browser_download_url, size: asset.size, sha256, signature })
 }
 
 /// Download the new exe and put it in place of the running one. Returns the path to start.
@@ -119,10 +137,11 @@ pub fn install(a: &Available, progress: impl FnMut(u64, u64)) -> Result<PathBuf,
     if a.size == 0 || a.size > MAX_EXE {
         return Err(format!("the download is {} bytes, which can't be right", a.size));
     }
+    let (key, sig) = signature_for(a, PUBLIC_KEY, &fetch_signature(&a.signature)?)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let (new, old) = (sibling(&exe, "new"), sibling(&exe, "old"));
     let _ = std::fs::remove_file(&new);
-    if let Err(e) = download(a, &new, progress) {
+    if let Err(e) = download(a, &key, &sig, &new, progress) {
         let _ = std::fs::remove_file(&new);
         return Err(e);
     }
@@ -142,13 +161,37 @@ fn sibling(exe: &Path, suffix: &str) -> PathBuf {
     exe.with_file_name(name)
 }
 
-fn download(a: &Available, to: &Path, mut progress: impl FnMut(u64, u64)) -> Result<(), String> {
-    use sha2::Digest;
+fn fetch_signature(url: &str) -> Result<String, String> {
+    agent()
+        .get(url)
+        .call()
+        .map_err(|e| format!("could not download the signature: {e}"))?
+        .body_mut()
+        .with_config()
+        .limit(MAX_SIGNATURE)
+        .read_to_string()
+        .map_err(|e| format!("could not read the signature: {e}"))
+}
+
+/// The built-in key and the release's signature, once the signature is known to be for
+/// exactly this version of `Seek.exe`. The file itself is checked while it downloads.
+fn signature_for(a: &Available, key: &str, sig: &str) -> Result<(PublicKey, Signature), String> {
+    let key = PublicKey::decode(key).map_err(|_| "this build of Seek has no update key; download the new version from the release page".to_string())?;
+    let sig = Signature::decode(sig).map_err(|e| format!("the update's signature is unreadable: {e}"))?;
+    if sig.trusted_comment() != format!("{ASSET} {}", a.version) {
+        return Err(format!("the update's signature is not for Seek {}", a.version));
+    }
+    // Wrong key id is caught here already; the bytes are checked as they arrive.
+    key.verify_stream(&sig).map_err(|e| format!("the update is not signed by Seek's maintainer: {e}"))?;
+    Ok((key, sig))
+}
+
+fn download(a: &Available, key: &PublicKey, sig: &Signature, to: &Path, mut progress: impl FnMut(u64, u64)) -> Result<(), String> {
     let mut resp = agent().get(&a.download).call().map_err(|e| format!("download failed: {e}"))?;
     let mut body = resp.body_mut().as_reader();
     let mut file = std::fs::File::create(to).map_err(|e| format!("can't write next to Seek ({}): {e}", to.display()))?;
-    let mut hash = sha2::Sha256::new();
-    let (mut got, mut buf, mut head) = (0u64, vec![0u8; 64 * 1024], Vec::<u8>::with_capacity(2));
+    let mut check = Check::new(a, key, sig)?;
+    let (mut got, mut buf) = (0u64, vec![0u8; 64 * 1024]);
     loop {
         let n = body.read(&mut buf).map_err(|e| format!("download failed: {e}"))?;
         if n == 0 {
@@ -158,10 +201,7 @@ fn download(a: &Available, to: &Path, mut progress: impl FnMut(u64, u64)) -> Res
         if got > a.size {
             return Err("the download is larger than GitHub said".into());
         }
-        if head.len() < 2 {
-            head.extend(buf[..n].iter().take(2 - head.len()));
-        }
-        hash.update(&buf[..n]);
+        check.update(&buf[..n]);
         file.write_all(&buf[..n]).map_err(|e| format!("can't write the update: {e}"))?;
         progress(got, a.size);
     }
@@ -169,13 +209,44 @@ fn download(a: &Available, to: &Path, mut progress: impl FnMut(u64, u64)) -> Res
     if got != a.size {
         return Err(format!("the download stopped early ({got} of {} bytes)", a.size));
     }
-    if head != b"MZ".as_slice() {
-        return Err("the download is not a Windows program".into());
+    check.finish()
+}
+
+/// Everything checked on the downloaded bytes: signature, SHA-256, `MZ` header.
+struct Check<'a> {
+    sha256: &'a str,
+    hash: sha2::Sha256,
+    verifier: minisign_verify::StreamVerifier<'a>,
+    head: Vec<u8>,
+}
+
+impl<'a> Check<'a> {
+    fn new(a: &'a Available, key: &'a PublicKey, sig: &'a Signature) -> Result<Self, String> {
+        use sha2::Digest;
+        let verifier = key.verify_stream(sig).map_err(|e| format!("the update is not signed by Seek's maintainer: {e}"))?;
+        Ok(Check { sha256: &a.sha256, hash: sha2::Sha256::new(), verifier, head: Vec::with_capacity(2) })
     }
-    let hex: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    match &a.sha256 {
-        Some(want) if *want != hex => Err("the download is damaged (checksum does not match)".into()),
-        _ => Ok(()),
+
+    fn update(&mut self, chunk: &[u8]) {
+        use sha2::Digest;
+        if self.head.len() < 2 {
+            self.head.extend(chunk.iter().take(2 - self.head.len()));
+        }
+        self.hash.update(chunk);
+        self.verifier.update(chunk);
+    }
+
+    fn finish(mut self) -> Result<(), String> {
+        use sha2::Digest;
+        let hex: String = self.hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if hex != self.sha256 {
+            return Err("the download is damaged (checksum does not match)".into());
+        }
+        self.verifier.finalize().map_err(|_| "the update is not signed by Seek's maintainer; it was not installed".to_string())?;
+        if self.head != b"MZ".as_slice() {
+            return Err("the download is not a Windows program".into());
+        }
+        Ok(())
     }
 }
 
@@ -274,9 +345,14 @@ mod tests {
     #[test]
     fn only_newer_releases_with_the_exe_count() {
         let now = semver::Version::parse("0.5.1").unwrap();
-        let a = newer(release("v0.6.0", &["Seek_0.6.0_x64-setup.exe", "Seek.exe"]), &now).expect("newer");
+        let a = newer(release("v0.6.0", &["Seek_0.6.0_x64-setup.exe", "Seek.exe", "Seek.exe.minisig"]), &now).expect("newer");
         assert_eq!(a.version, "0.6.0");
-        assert_eq!(a.sha256.as_deref(), Some("abcd"));
+        assert_eq!(a.sha256, "abcd");
+        assert_eq!(a.signature, "https://example.invalid/Seek.exe.minisig");
+        assert!(newer(release("v0.6.0", &["Seek.exe"]), &now).is_none(), "unsigned");
+        let mut no_digest = release("v0.6.0", &["Seek.exe", "Seek.exe.minisig"]);
+        no_digest.assets.iter_mut().for_each(|a| a.digest = None);
+        assert!(newer(no_digest, &now).is_none(), "no checksum");
         assert!(newer(release("v0.5.1", &["Seek.exe"]), &now).is_none(), "same version");
         assert!(newer(release("v0.5.0", &["Seek.exe"]), &now).is_none(), "older");
         assert!(newer(release("v0.6.0", &["Seek_0.6.0_x64-setup.exe"]), &now).is_none(), "installer only");
@@ -301,5 +377,75 @@ mod tests {
         // No new file: the running exe is put back.
         assert!(swap(&exe, &new, &old).is_err());
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "v2");
+    }
+
+    /// A key pair, a fake exe and its signature for `version`, like the release workflow makes.
+    struct Signed {
+        key: String,
+        exe: Vec<u8>,
+        sig: String,
+    }
+
+    fn signed(version: &str) -> Signed {
+        use minisign::{KeyAlgorithm, KeyPair};
+        let pair = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).unwrap();
+        let exe = b"MZ fake program".to_vec();
+        let sig = minisign::sign(Some(&pair.pk), &pair.sk, &exe[..], Some(&format!("Seek.exe {version}")), None).unwrap().to_string();
+        Signed { key: pair.pk.to_box().unwrap().to_string(), exe, sig }
+    }
+
+    fn available(version: &str, exe: &[u8]) -> Available {
+        use sha2::Digest;
+        let sha256 = sha2::Sha256::digest(exe).iter().map(|b| format!("{b:02x}")).collect();
+        Available { version: version.into(), url: String::new(), can_install: true, download: String::new(), size: exe.len() as u64, sha256, signature: String::new() }
+    }
+
+    fn check(a: &Available, key: &str, sig: &str, bytes: &[u8]) -> Result<(), String> {
+        let (key, sig) = signature_for(a, key, sig)?;
+        let mut c = Check::new(a, &key, &sig)?;
+        for chunk in bytes.chunks(4) {
+            c.update(chunk);
+        }
+        c.finish()
+    }
+
+    #[test]
+    fn signed_release_passes() {
+        let s = signed("0.7.0");
+        check(&available("0.7.0", &s.exe), &s.key, &s.sig, &s.exe).unwrap();
+    }
+
+    #[test]
+    fn tampered_exe_is_refused() {
+        let s = signed("0.7.0");
+        let mut bad = s.exe.clone();
+        bad[5] ^= 1;
+        // Even with a matching SHA-256 (the attacker controls the API reply too).
+        let err = check(&available("0.7.0", &bad), &s.key, &s.sig, &bad).unwrap_err();
+        assert!(err.contains("not signed"), "{err}");
+    }
+
+    #[test]
+    fn other_key_is_refused() {
+        let (s, other) = (signed("0.7.0"), signed("0.7.0"));
+        assert!(check(&available("0.7.0", &s.exe), &other.key, &s.sig, &s.exe).is_err());
+    }
+
+    #[test]
+    fn old_signed_exe_cannot_pose_as_newer() {
+        let s = signed("0.6.0");
+        let err = check(&available("0.7.0", &s.exe), &s.key, &s.sig, &s.exe).unwrap_err();
+        assert!(err.contains("not for Seek 0.7.0"), "{err}");
+    }
+
+    #[test]
+    fn missing_key_or_signature_fails_closed() {
+        let s = signed("0.7.0");
+        let a = available("0.7.0", &s.exe);
+        assert!(check(&a, "", &s.sig, &s.exe).unwrap_err().contains("no update key"));
+        assert!(check(&a, &s.key, "", &s.exe).is_err());
+        let mut wrong_sum = a.clone();
+        wrong_sum.sha256 = "00".into();
+        assert!(check(&wrong_sum, &s.key, &s.sig, &s.exe).unwrap_err().contains("checksum"));
     }
 }

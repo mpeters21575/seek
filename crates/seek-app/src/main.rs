@@ -480,6 +480,8 @@ async fn set_settings(app: AppHandle, state: State<'_, AppState>, settings: Sett
     let engine = state.engine.clone();
     let old = engine.settings();
     let mut settings = settings;
+    // Only settings.toml itself can switch this; the Settings window never does.
+    settings.disable_updates = old.disable_updates;
     let mut hotkey_error = None;
     if settings.hotkey != old.hotkey {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -603,7 +605,7 @@ fn start_update_checks(app: &AppHandle) {
         update::clean_up();
         std::thread::sleep(UPDATE_FIRST_CHECK);
         loop {
-            if app.state::<AppState>().engine.settings().check_updates {
+            if app.state::<AppState>().engine.settings().updates_on() {
                 match update::check() {
                     Ok(found) => set_update(&app, found),
                     Err(e) => log::info!("update check: {e}"),
@@ -650,6 +652,9 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
 async fn run_update(app: AppHandle) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     let state = app.state::<AppState>();
+    if state.engine.settings().disable_updates {
+        return Err("Updates are turned off on this computer (disable_updates in settings.toml)".into());
+    }
     let Some(avail) = state.update.lock().clone() else { return Err("No update available".into()) };
     if !avail.can_install {
         let url = avail.url.clone();
