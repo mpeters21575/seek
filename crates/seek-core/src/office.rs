@@ -10,16 +10,16 @@ use std::io::Read;
 use std::path::Path;
 
 const MAX_BLOCKS: usize = 4000;
-const MAX_ROWS: usize = 500;
-const MAX_COLS: usize = 40;
-const MAX_SHEETS: usize = 12;
+pub(crate) const MAX_ROWS: usize = 500;
+pub(crate) const MAX_COLS: usize = 40;
+pub(crate) const MAX_SHEETS: usize = 12;
 const MAX_IMAGE: u64 = 4 * 1024 * 1024;
 const MAX_IMAGES_TOTAL: usize = 16 * 1024 * 1024;
 const MAX_PART: u64 = 64 * 1024 * 1024;
 /// Text handed to the web view, all blocks together.
 const MAX_TEXT_TOTAL: usize = 8 * 1024 * 1024;
 /// Characters shown per spreadsheet cell (one shared string can fill thousands of cells).
-const MAX_CELL_CHARS: usize = 1000;
+pub(crate) const MAX_CELL_CHARS: usize = 1000;
 /// Nesting of paragraphs (text boxes) and tables followed in a Word document.
 const MAX_NESTING: usize = 32;
 const MAX_IMAGES: usize = 200;
@@ -75,23 +75,53 @@ pub struct Doc {
     pub truncated: bool,
 }
 
+/// The Office Open XML format behind an extension: macro-enabled files, templates and
+/// slide shows (`.docm`, `.xltx`, `.ppsx`, …) are the same package as `.docx`/`.xlsx`/`.pptx`.
+pub fn base_format(ext_lower: &str) -> Option<&'static str> {
+    Some(match ext_lower {
+        "docx" | "docm" | "dotx" | "dotm" => "docx",
+        "xlsx" | "xlsm" | "xltx" | "xltm" => "xlsx",
+        "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => "pptx",
+        _ => return None,
+    })
+}
+
+/// Structured contents of a Word, Excel or PowerPoint package (any extension that
+/// [`base_format`] knows); `None` if unreadable (the caller falls back to text).
+pub fn render(path: &Path, ext_lower: &str) -> Option<Doc> {
+    let format = base_format(ext_lower)?;
+    let mut z = Zip::open(path)?;
+    let mut out = Out::default();
+    match format {
+        "docx" => docx(&mut z, &mut out)?,
+        "xlsx" => xlsx(&mut z, &mut out)?,
+        _ => pptx(&mut z, &mut out)?,
+    }
+    Some(Doc { blocks: out.blocks, truncated: out.truncated })
+}
+
 impl Doc {
-    /// The text of the document: headings, paragraphs, table cells and slide or sheet titles.
-    pub fn plain_text(&self) -> String {
+    /// Plain text: one line per paragraph or table row (cells separated by a tab),
+    /// sheet and slide titles on their own line. Pictures are left out.
+    pub fn text(&self) -> String {
         let mut s = String::new();
         for b in &self.blocks {
             match b {
                 Block::H { runs, .. } | Block::P { runs, .. } => {
-                    runs.iter().for_each(|r| s.push_str(&r.text));
+                    s.push_str(&runs_text(runs));
                     s.push('\n');
                 }
                 Block::Table { rows, .. } => {
-                    for row in rows {
-                        s.push_str(&row.join(" "));
+                    for r in rows {
+                        let end = r.iter().rposition(|c| !c.is_empty()).map_or(0, |i| i + 1);
+                        s.push_str(&r[..end].join("\t"));
                         s.push('\n');
                     }
                 }
                 Block::Section { title } => {
+                    if !s.is_empty() {
+                        s.push('\n');
+                    }
                     s.push_str(title);
                     s.push('\n');
                 }
@@ -102,24 +132,10 @@ impl Doc {
     }
 }
 
-/// Structured contents of a .docx, .xlsx or .pptx; `None` if unreadable (the caller falls back to text).
-pub fn render(path: &Path, ext_lower: &str) -> Option<Doc> {
-    let family = crate::content::office_family(ext_lower)?;
-    let mut z = Zip::open(path)?;
-    let mut out = Out::default();
-    match family {
-        "docx" => docx(&mut z, &mut out)?,
-        "xlsx" => xlsx(&mut z, &mut out)?,
-        "pptx" => pptx(&mut z, &mut out)?,
-        _ => return None,
-    }
-    Some(Doc { blocks: out.blocks, truncated: out.truncated })
-}
-
 #[derive(Default)]
-struct Out {
-    blocks: Vec<Block>,
-    truncated: bool,
+pub(crate) struct Out {
+    pub(crate) blocks: Vec<Block>,
+    pub(crate) truncated: bool,
     image_bytes: usize,
     text_bytes: usize,
     /// Picture parts already read (or refused): each is decoded at most once.
@@ -136,7 +152,10 @@ fn block_bytes(b: &Block) -> usize {
 }
 
 impl Out {
-    fn push(&mut self, b: Block) {
+    pub(crate) fn into_doc(self) -> Doc {
+        Doc { blocks: self.blocks, truncated: self.truncated }
+    }
+    pub(crate) fn push(&mut self, b: Block) {
         if self.full() {
             self.truncated = true;
         } else {
@@ -144,7 +163,7 @@ impl Out {
             self.blocks.push(b);
         }
     }
-    fn full(&self) -> bool {
+    pub(crate) fn full(&self) -> bool {
         self.blocks.len() >= MAX_BLOCKS || self.text_bytes >= MAX_TEXT_TOTAL
     }
 
@@ -351,7 +370,7 @@ fn push_text(runs: &mut Vec<Run>, text: &str, style: &Run) {
     runs.push(Run { text: text.to_string(), ..style.clone() });
 }
 
-fn runs_text(runs: &[Run]) -> String {
+pub(crate) fn runs_text(runs: &[Run]) -> String {
     runs.iter().map(|r| r.text.as_str()).collect()
 }
 
@@ -361,16 +380,30 @@ fn blank(runs: &[Run]) -> bool {
 
 // ───────────────────────────── Word ─────────────────────────────
 
-/// Heading level from a style's English name in styles.xml ("heading 2", "Title").
-fn heading_levels(z: &mut Zip) -> HashMap<String, u8> {
-    let mut map = HashMap::new();
+/// What a paragraph style says about its paragraphs.
+#[derive(Clone, Copy, Default)]
+struct ParaStyle {
+    /// Heading level from the style's English name ("heading 2", "Title"), 0 for none.
+    heading: u8,
+    /// The style numbers its paragraphs (Word's "List Bullet" and friends): bullet level, 0 for none.
+    list: u8,
+}
+
+fn para_styles(z: &mut Zip) -> HashMap<String, ParaStyle> {
+    let mut map: HashMap<String, ParaStyle> = HashMap::new();
     let Some(xml) = z.text("word/styles.xml") else { return map };
     let mut id: Option<String> = None;
+    let mut cur = ParaStyle::default();
+    let (mut numbered, mut level) = (false, 0u8);
     for ev in Xml::new(&xml) {
         match ev {
-            Ev::Start { name: "style", attrs, .. } => id = attr(attrs, "styleId"),
-            Ev::Start { name: "name", attrs, .. } => {
-                if let (Some(sid), Some(n)) = (&id, attr(attrs, "val")) {
+            Ev::Start { name: "style", attrs, empty } => {
+                id = if empty { None } else { attr(attrs, "styleId") };
+                cur = ParaStyle::default();
+                (numbered, level) = (false, 0);
+            }
+            Ev::Start { name: "name", attrs, .. } if id.is_some() => {
+                if let Some(n) = attr(attrs, "val") {
                     let n = n.to_lowercase();
                     let level = match n.as_str() {
                         "title" => Some(1),
@@ -378,11 +411,20 @@ fn heading_levels(z: &mut Zip) -> HashMap<String, u8> {
                         _ => n.strip_prefix("heading ").and_then(|d| d.trim().parse::<u8>().ok()),
                     };
                     if let Some(l) = level {
-                        map.insert(sid.clone(), l.clamp(1, 6));
+                        cur.heading = l.clamp(1, 6);
                     }
                 }
             }
-            Ev::End { name: "style" } => id = None,
+            Ev::Start { name: "numId", attrs, .. } if id.is_some() => numbered = attr(attrs, "val").as_deref() != Some("0"),
+            Ev::Start { name: "ilvl", attrs, .. } if id.is_some() => level = attr(attrs, "val").and_then(|v| v.parse::<u8>().ok()).unwrap_or(0).min(8),
+            Ev::End { name: "style" } => {
+                if let Some(sid) = id.take() {
+                    cur.list = if numbered { level + 1 } else { 0 };
+                    if cur.heading > 0 || cur.list > 0 {
+                        map.insert(sid, cur);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -425,7 +467,7 @@ impl Table {
 fn docx(z: &mut Zip, out: &mut Out) -> Option<()> {
     let xml = z.text("word/document.xml")?;
     let rel = rels(z, "word/document.xml");
-    let headings = heading_levels(z);
+    let styles = para_styles(z);
     let mut paras: Vec<Para> = Vec::new(); // a stack: text boxes nest paragraphs
     let mut tables: Vec<Table> = Vec::new();
     let mut style = Run::default();
@@ -454,7 +496,11 @@ fn docx(z: &mut Zip, out: &mut Out) -> Option<()> {
             Ev::End { name: "p" } => finish_para(&mut paras, &mut tables, out, z),
             Ev::Start { name: "pStyle", attrs, .. } => {
                 if let (Some(p), Some(v)) = (paras.last_mut(), attr(attrs, "val")) {
-                    p.heading = headings.get(&v).copied().unwrap_or(0);
+                    let st = styles.get(&v).copied().unwrap_or_default();
+                    p.heading = st.heading;
+                    if p.list == 0 {
+                        p.list = st.list;
+                    }
                 }
             }
             Ev::Start { name: "ilvl", attrs, .. } => {
@@ -465,6 +511,12 @@ fn docx(z: &mut Zip, out: &mut Out) -> Option<()> {
             Ev::Start { name: "numPr", .. } => {
                 if let Some(p) = paras.last_mut() {
                     p.list = p.list.max(1);
+                }
+            }
+            // `<w:numId w:val="0"/>` switches off the numbering a style would give.
+            Ev::Start { name: "numId", attrs, .. } if attr(attrs, "val").as_deref() == Some("0") => {
+                if let Some(p) = paras.last_mut() {
+                    p.list = 0;
                 }
             }
             Ev::Start { name: "r", empty: false, .. } => {
@@ -549,7 +601,7 @@ fn finish_para(paras: &mut Vec<Para>, tables: &mut [Table], out: &mut Out, z: &m
     }
 }
 
-fn push_table(out: &mut Out, mut rows: Vec<Vec<String>>, header: bool) {
+pub(crate) fn push_table(out: &mut Out, mut rows: Vec<Vec<String>>, header: bool) {
     rows.retain(|r| r.iter().any(|c| !c.trim().is_empty()));
     if rows.is_empty() {
         return;
@@ -571,8 +623,12 @@ fn xlsx(z: &mut Zip, out: &mut Out) -> Option<()> {
     let shared = shared_strings(z);
     let wb = z.text("xl/workbook.xml")?;
     let rel = rels(z, "xl/workbook.xml");
+    let mut formats = cell_formats(z);
     let mut sheets: Vec<(String, String)> = Vec::new();
     for ev in Xml::new(&wb) {
+        if let Ev::Start { name: "workbookPr", attrs, .. } = ev {
+            formats.date1904 = attr(attrs, "date1904").is_some_and(|v| v == "1" || v == "true");
+        }
         if let Ev::Start { name: "sheet", attrs, .. } = ev {
             let hidden = attr(attrs, "state").is_some_and(|s| s != "visible");
             if let (false, Some(name), Some(part)) = (hidden, attr(attrs, "name"), rel_attr(attrs, "id").and_then(|id| rel.get(&id).cloned())) {
@@ -587,7 +643,7 @@ fn xlsx(z: &mut Zip, out: &mut Out) -> Option<()> {
     for (name, part) in sheets {
         let Some(xml) = z.text(&part) else { continue };
         out.push(Block::Section { title: name });
-        let rows = sheet_rows(&xml, &shared, out);
+        let rows = sheet_rows(&xml, &shared, &formats, out);
         push_table(out, rows, true);
         if out.full() {
             break;
@@ -624,10 +680,11 @@ fn column_of(cell_ref: &str) -> Option<usize> {
     Some(letters.bytes().fold(0usize, |n, b| n * 26 + (b.to_ascii_uppercase() - b'A' + 1) as usize) - 1)
 }
 
-fn sheet_rows(xml: &str, shared: &[String], out: &mut Out) -> Vec<Vec<String>> {
+fn sheet_rows(xml: &str, shared: &[String], formats: &CellFormats, out: &mut Out) -> Vec<Vec<String>> {
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut col = 0usize;
     let mut kind = String::new();
+    let mut style = 0usize;
     let mut value = String::new();
     let mut in_value = false;
     for ev in Xml::new(xml) {
@@ -644,6 +701,7 @@ fn sheet_rows(xml: &str, shared: &[String], out: &mut Out) -> Vec<Vec<String>> {
             Ev::Start { name: "c", attrs, empty } => {
                 col = attr(attrs, "r").and_then(|r| column_of(&r)).unwrap_or(col);
                 kind = attr(attrs, "t").unwrap_or_default();
+                style = attr(attrs, "s").and_then(|v| v.parse().ok()).unwrap_or(0);
                 value.clear();
                 if empty {
                     col += 1;
@@ -662,6 +720,7 @@ fn sheet_rows(xml: &str, shared: &[String], out: &mut Out) -> Vec<Vec<String>> {
                             "FALSE".into()
                         }
                     }
+                    "" | "n" => formats.show(style, &value),
                     _ => value.clone(),
                 };
                 let shown = match shown.char_indices().nth(MAX_CELL_CHARS) {
@@ -689,6 +748,156 @@ fn sheet_rows(xml: &str, shared: &[String], out: &mut Out) -> Vec<Vec<String>> {
         r.truncate(width);
     }
     rows
+}
+
+/// How a number cell is shown, from its number format.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NumFmt {
+    General,
+    Percent(u8),
+    /// Date and/or time of day.
+    Date {
+        date: bool,
+        time: bool,
+        secs: bool,
+    },
+}
+
+#[derive(Default)]
+struct CellFormats {
+    /// Number format per cell style (`<c s="…">` indexes this).
+    xf: Vec<NumFmt>,
+    date1904: bool,
+}
+
+impl CellFormats {
+    fn show(&self, style: usize, value: &str) -> String {
+        let Ok(v) = value.trim().parse::<f64>() else { return value.to_string() };
+        if !v.is_finite() {
+            return value.to_string();
+        }
+        match self.xf.get(style).copied().unwrap_or(NumFmt::General) {
+            NumFmt::General => general_number(v),
+            NumFmt::Percent(dec) => format!("{:.*}%", dec as usize, v * 100.0),
+            NumFmt::Date { date, time, secs } => excel_date(v, self.date1904, date, time, secs).unwrap_or_else(|| general_number(v)),
+        }
+    }
+}
+
+/// Number formats of the cell styles in `xl/styles.xml`.
+fn cell_formats(z: &mut Zip) -> CellFormats {
+    let mut f = CellFormats::default();
+    let Some(xml) = z.text("xl/styles.xml") else { return f };
+    let mut custom: HashMap<u32, NumFmt> = HashMap::new();
+    let mut in_xfs = false;
+    for ev in Xml::new(&xml) {
+        match ev {
+            Ev::Start { name: "numFmt", attrs, .. } => {
+                if let (Some(id), Some(code)) = (attr(attrs, "numFmtId").and_then(|v| v.parse().ok()), attr(attrs, "formatCode")) {
+                    custom.insert(id, classify_format(&code));
+                }
+            }
+            Ev::Start { name: "cellXfs", empty: false, .. } => in_xfs = true,
+            Ev::End { name: "cellXfs" } => in_xfs = false,
+            Ev::Start { name: "xf", attrs, .. } if in_xfs => {
+                if f.xf.len() >= 64 * 1024 {
+                    break;
+                }
+                let id: u32 = attr(attrs, "numFmtId").and_then(|v| v.parse().ok()).unwrap_or(0);
+                f.xf.push(custom.get(&id).copied().unwrap_or_else(|| builtin_format(id)));
+            }
+            _ => {}
+        }
+    }
+    f
+}
+
+/// Excel's built-in number formats that aren't shown as plain numbers.
+fn builtin_format(id: u32) -> NumFmt {
+    match id {
+        9 => NumFmt::Percent(0),
+        10 => NumFmt::Percent(2),
+        14..=17 | 27..=31 | 34..=36 | 50..=58 => NumFmt::Date { date: true, time: false, secs: false },
+        18 | 19 | 32 | 33 | 45 | 46 => NumFmt::Date { date: false, time: true, secs: matches!(id, 19 | 33 | 45 | 46) },
+        20 | 21 => NumFmt::Date { date: false, time: true, secs: id == 21 },
+        22 => NumFmt::Date { date: true, time: true, secs: false },
+        47 => NumFmt::Date { date: false, time: true, secs: true },
+        _ => NumFmt::General,
+    }
+}
+
+/// A custom format code: date/time if it has date or time letters outside quotes and
+/// brackets, percent if it has `%`.
+fn classify_format(code: &str) -> NumFmt {
+    let first = code.split(';').next().unwrap_or("");
+    let mut plain = String::new();
+    let mut chars = first.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                for c in chars.by_ref() {
+                    if c == '"' {
+                        break;
+                    }
+                }
+            }
+            '[' => {
+                // Colours and locales are skipped; elapsed time ([h], [mm], [ss]) is time.
+                let inner: String = chars.by_ref().take_while(|c| *c != ']').collect();
+                if !inner.is_empty() && inner.chars().all(|c| matches!(c.to_ascii_lowercase(), 'h' | 'm' | 's')) {
+                    plain.push('h');
+                    plain.push_str(&inner.to_ascii_lowercase());
+                }
+            }
+            '\\' | '_' | '*' => {
+                chars.next();
+            }
+            c => plain.push(c.to_ascii_lowercase()),
+        }
+    }
+    let time = plain.contains('h') || plain.contains('s');
+    let date = plain.contains('y') || plain.contains('d') || (plain.contains('m') && !time);
+    if date || time {
+        return NumFmt::Date { date, time, secs: plain.contains('s') };
+    }
+    if let Some(pct) = plain.find('%') {
+        let dec = plain[..pct].split_once('.').map_or(0, |(_, d)| d.chars().filter(|c| *c == '0' || *c == '#').count());
+        return NumFmt::Percent(dec.min(10) as u8);
+    }
+    NumFmt::General
+}
+
+/// A number as Excel's "General" shows it: at most 15 significant digits, so
+/// `0.30000000000000004` is `0.3`.
+pub(crate) fn general_number(v: f64) -> String {
+    let rounded: f64 = format!("{v:.14e}").parse().unwrap_or(v);
+    format!("{rounded}")
+}
+
+/// An Excel serial date as `2026-12-10`, `14:30` or `2026-12-10 14:30`.
+fn excel_date(serial: f64, date1904: bool, date: bool, time: bool, secs: bool) -> Option<String> {
+    if !(0.0..2_958_466.0).contains(&serial) {
+        return None; // after 9999-12-31
+    }
+    let mut days = serial.floor() as i64;
+    let mut seconds = ((serial - serial.floor()) * 86_400.0).round() as i64;
+    if seconds >= 86_400 {
+        days += 1;
+        seconds -= 86_400;
+    }
+    // The 1900 system counts a 29 February 1900 that never was (serial 60).
+    let (base, days) = match (date1904, days) {
+        (true, d) => (chrono::NaiveDate::from_ymd_opt(1904, 1, 1)?, d),
+        (false, d) if d < 61 => (chrono::NaiveDate::from_ymd_opt(1899, 12, 31)?, d),
+        (false, d) => (chrono::NaiveDate::from_ymd_opt(1899, 12, 30)?, d),
+    };
+    let day = base.checked_add_signed(chrono::Duration::days(days))?;
+    let clock = if secs { format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60) } else { format!("{:02}:{:02}", seconds / 3600, seconds / 60 % 60) };
+    Some(match (date, time) {
+        (true, true) => format!("{} {clock}", day.format("%Y-%m-%d")),
+        (false, true) => clock,
+        _ => day.format("%Y-%m-%d").to_string(),
+    })
 }
 
 // ───────────────────────────── PowerPoint ─────────────────────────────
@@ -992,5 +1201,60 @@ mod tests {
         assert_eq!(rel_attr(r#"id="257" r:id="rId3""#, "id").as_deref(), Some("rId3"));
         assert_eq!(attr(r#"w:val="x &amp; y""#, "val").as_deref(), Some("x & y"));
         assert!(render(Path::new("/nonexistent.docx"), "docx").is_none());
+    }
+
+    #[test]
+    fn word_list_styles() {
+        let d = tempfile::tempdir().unwrap();
+        let styles = br#"<w:styles><w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/><w:pPr><w:numPr><w:numId w:val="4"/></w:numPr></w:pPr></w:style><w:style w:styleId="ListBullet2"><w:name w:val="List Bullet 2"/><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="4"/></w:numPr></w:pPr></w:style></w:styles>"#;
+        let doc = br#"<w:document><w:body>
+<w:p><w:pPr><w:pStyle w:val="ListBullet"/></w:pPr><w:r><w:t>one</w:t></w:r></w:p>
+<w:p><w:pPr><w:pStyle w:val="ListBullet2"/></w:pPr><w:r><w:t>two</w:t></w:r></w:p>
+<w:p><w:pPr><w:pStyle w:val="ListBullet"/><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>off</w:t></w:r></w:p>
+</w:body></w:document>"#;
+        let p = package(d.path(), "l.docm", &[("word/document.xml", doc), ("word/styles.xml", styles)]);
+        let b = render(&p, "docm").unwrap().blocks;
+        assert!(matches!(&b[0], Block::P { list: 1, .. }), "{b:?}");
+        assert!(matches!(&b[1], Block::P { list: 2, .. }), "{b:?}");
+        assert!(matches!(&b[2], Block::P { list: 0, .. }), "{b:?}");
+    }
+
+    #[test]
+    fn excel_number_formats() {
+        let d = tempfile::tempdir().unwrap();
+        let wb = br#"<workbook><workbookPr date1904="0"/><sheets><sheet name="S" r:id="rId1"/></sheets></workbook>"#;
+        let rels = br#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#;
+        let styles = br#"<styleSheet><numFmts count="2"><numFmt numFmtId="164" formatCode="dd/mm/yyyy;@"/><numFmt numFmtId="165" formatCode="0.0&quot; %&quot;"/><numFmt numFmtId="166" formatCode="[$-F400]h:mm:ss\\ AM/PM"/></numFmts>
+<cellStyleXfs count="1"><xf numFmtId="14"/></cellStyleXfs>
+<cellXfs count="6"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="164"/><xf numFmtId="10"/><xf numFmtId="22"/><xf numFmtId="166"/><xf numFmtId="165"/></cellXfs></styleSheet>"#;
+        let s1 = br#"<worksheet><sheetData><row r="1"><c r="A1"><v>0.30000000000000004</v></c><c r="B1" s="1"><v>46366</v></c><c r="C1" s="2"><v>46366</v></c><c r="D1" s="3"><v>0.1234</v></c><c r="E1" s="4"><v>46366.75</v></c><c r="F1" s="5"><v>0.5</v></c><c r="G1" s="6"><v>12.34</v></c><c r="H1" s="1" t="s"><v>0</v></c></row></sheetData></worksheet>"#;
+        let ss = br#"<sst><si><t>text</t></si></sst>"#;
+        let p = package(
+            d.path(),
+            "f.xltx",
+            &[("xl/workbook.xml", wb), ("xl/_rels/workbook.xml.rels", rels), ("xl/styles.xml", styles), ("xl/sharedStrings.xml", ss), ("xl/worksheets/sheet1.xml", s1)],
+        );
+        let doc = render(&p, "xltx").unwrap();
+        let Block::Table { rows, .. } = &doc.blocks[1] else { panic!("{:?}", doc.blocks) };
+        assert_eq!(rows[0], ["0.3", "2026-12-10", "2026-12-10", "12.34%", "2026-12-10 18:00", "12:00:00", "12.34", "text"]);
+        assert_eq!(doc.text(), "S\n0.3\t2026-12-10\t2026-12-10\t12.34%\t2026-12-10 18:00\t12:00:00\t12.34\ttext\n");
+    }
+
+    #[test]
+    fn excel_dates() {
+        assert_eq!(excel_date(1.0, false, true, false, false).as_deref(), Some("1900-01-01"));
+        assert_eq!(excel_date(59.0, false, true, false, false).as_deref(), Some("1900-02-28"));
+        assert_eq!(excel_date(61.0, false, true, false, false).as_deref(), Some("1900-03-01"));
+        assert_eq!(excel_date(0.0, true, true, false, false).as_deref(), Some("1904-01-01"));
+        assert_eq!(excel_date(45000.9999999, false, true, true, false).as_deref(), Some("2023-03-16 00:00"));
+        assert_eq!(excel_date(-1.0, false, true, false, false), None);
+        assert_eq!(classify_format("mmm yyyy"), NumFmt::Date { date: true, time: false, secs: false });
+        assert_eq!(classify_format("[h]:mm"), NumFmt::Date { date: false, time: true, secs: false });
+        assert_eq!(classify_format("#,##0.00 \"days\""), NumFmt::General);
+        assert_eq!(classify_format("0.00%"), NumFmt::Percent(2));
+        assert_eq!(general_number(1e21), "1000000000000000000000");
+        assert_eq!(general_number(-2.5), "-2.5");
+        assert_eq!(base_format("POTM".to_lowercase().as_str()), Some("pptx"));
+        assert_eq!(base_format("doc"), None);
     }
 }

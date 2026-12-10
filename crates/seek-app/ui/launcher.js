@@ -588,7 +588,7 @@
         break;
       }
       case 'doc':
-        qlBody.appendChild(docView(q.blocks, (h.ext || '').toLowerCase()));
+        qlBody.appendChild(docView(q.blocks, q.format || (h.ext || '').toLowerCase()));
         if (q.truncated) setQlNote('Showing the first part of this file. Press ↵ to open the whole file.');
         break;
       default:
@@ -601,6 +601,7 @@
 
   // Word / Excel / PowerPoint, from structured blocks. Only text nodes: nothing in a
   // document can add markup to the launcher.
+  // `ext` is the layout: docx (pages), xlsx (sheets) or pptx (slides).
   function docView(blocks, ext) {
     ext = OFFICE_FAMILY[ext] || ext;
     const page = document.createElement('div');
@@ -669,7 +670,7 @@
             for (const cell of row) {
               const td = document.createElement(b.header && i === 0 && ext !== 'xlsx' ? 'th' : 'td');
               td.textContent = cell;
-              if (ext === 'xlsx' && cell !== '' && !isNaN(Number(cell))) td.className = 'num';
+              if (ext === 'xlsx' && cell !== '' && (!isNaN(Number(cell)) || /^-?\d[\d.]*%$/.test(cell))) td.className = 'num';
               tr.appendChild(td);
             }
           });

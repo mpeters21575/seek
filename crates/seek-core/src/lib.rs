@@ -14,6 +14,7 @@ pub mod engine;
 pub mod format;
 pub mod history;
 pub mod index;
+pub mod legacy;
 pub mod office;
 pub mod persist;
 pub mod preview;

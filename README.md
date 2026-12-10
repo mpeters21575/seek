@@ -285,7 +285,7 @@ Numbers for all of this are in [Measured, not estimated](#measured-not-estimated
   - Microsoft Store apps come from `Get-StartApps` in the background and launch through
     `shell:AppsFolder`.
 - **Search inside documents.**
-  - An inverted word index over PDF, Word, Excel and PowerPoint (incl. macro/template files), OpenDocument, RTF, Markdown, text and about
+  - An inverted word index over PDF, Word, Excel and PowerPoint (also 97–2003 and macro/template files), OpenDocument, RTF, Markdown, text and about
     80 code formats.
   - camelCase is split: `InvoiceService` matches "service".
   - Extraction results are cached by modified time, so only changed files are re-read.
@@ -334,7 +334,8 @@ own icon and a muted colour. They are one inline SVG sprite, so a row's icon is 
 cloned `<use>` element: no image loading, nothing extra per keystroke.
 
 The preview pane shows the full path of the selection under its details, and images, the first lines of text and code files, the text of
-PDF (first pages, so large PDFs show quickly), DOCX, PPTX and XLSX files, and a folder's
+PDF (first pages, so large PDFs show quickly), Word, Excel and PowerPoint files (also the
+97–2003 `.doc`, `.xls` and `.ppt`, and macro-enabled files and templates), and a folder's
 contents. Anything else gets a badge with its type.
 
 Quick Look shows the whole file:
@@ -342,12 +343,14 @@ Quick Look shows the whole file:
 - PDF pages, using the web view's built-in PDF viewer.
 - Images, video and audio, played by the web view.
 - **Word, Excel and PowerPoint laid out**: headings, bold/italic/underline, bullet lists,
-  tables and pictures; every sheet as a grid with column letters; every slide as a card.
+  tables and pictures; every sheet as a grid with column letters (dates and percentages as
+  Excel shows them); every slide as a card.
   Seek reads the files itself, so Office doesn't need to be installed.
 - Macro-enabled, template and slideshow files (`.docm`, `.dotx`, `.xlsm`, `.xltx`, `.pptm`,
   `.ppsx`, `.potx`…) are laid out the same way.
 - The text of OpenDocument (`.odt`, `.ods`, `.odp`) and RTF files.
-- Not previewed: the old binary Office formats (`.doc`, `.xls`, `.ppt`, from before 2007).
+- The 97–2003 formats (`.doc`, `.xls`, `.ppt`): their text, tables, sheets and slides,
+  without formatting or pictures.
 - A folder's contents with sizes.
 
 The web view may only load the file you are looking at, nothing else on disk.
@@ -454,8 +457,8 @@ Skip-list entries:
 
 ### Known limits
 
-- **Old Office formats** (`.doc`, `.xls`, `.ppt`, Office 97–2003) are found by name but not
-  previewed or searched inside; save them as `.docx`/`.xlsx`/`.pptx` to get both.
+- **Old Office formats** (`.doc`, `.xls`, `.ppt`, Office 97–2003) are shown and searched as
+  text and tables only, without formatting or pictures.
 - **Reading the NTFS Master File Table** (how *Everything* indexes a drive in about a second)
   needs administrator rights, so Seek uses the directory walker. A small elevated helper
   service would be the next step if first-run time on big drives matters.
