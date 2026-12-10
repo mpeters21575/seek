@@ -53,6 +53,8 @@
     platform: 'windows',
     autostart: true,
   };
+  // Preview-only: ?indexing=1 shows the launcher while the indexer is running.
+  if (new URLSearchParams(location.search).get('indexing')) Object.assign(state.status, { scanning: true, indexed: 128442 });
   const listeners = {};
   const emit = (ev, payload) => (listeners[ev] || []).forEach((cb) => cb({ payload }));
 
