@@ -182,6 +182,11 @@ impl Index {
         self.version
     }
 
+    /// Full paths of the indexed roots.
+    pub fn root_names(&self) -> impl Iterator<Item = &str> {
+        self.roots.iter().filter(|&&r| !self.meta(r).is(F_DELETED)).map(|&r| self.name(r))
+    }
+
     pub fn memory_bytes(&self) -> usize {
         self.meta.capacity() * std::mem::size_of::<Meta>() + self.masks.capacity() * 8 + self.names.capacity() + self.lookup.capacity() * 16
     }

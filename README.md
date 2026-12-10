@@ -289,6 +289,10 @@ Numbers for all of this are in [Measured, not estimated](#measured-not-estimated
     80 code formats.
   - camelCase is split: `InvoiceService` matches "service".
   - Extraction results are cached by modified time, so only changed files are re-read.
+  - Documents on network shares and online-only files (OneDrive, SharePoint) are never read:
+    their names are searchable, their contents are not, and nothing is downloaded.
+  - Documents are read in a separate low-priority process that streams the words to disk
+    while it reads, so its memory stays close to the size of the finished index.
   - Whole documents are indexed (up to 60,000 distinct words each, enough for a book).
   - Malformed PDFs are skipped.
 
@@ -484,8 +488,12 @@ Skip-list entries:
   needs administrator rights, so Seek uses the directory walker. A small elevated helper
   service would be the next step if first-run time on big drives matters.
 - **Other drives and network drives** are indexed only when *External and network drives* is on
-  (off by default; Settings lists the drives it adds). They are indexed when connected, but some network shares don't send
-  change notifications. Those refresh on the next rescan (*Re-index now* in Settings or the tray).
+  (off by default; Settings lists the drives it adds).
+- **Network shares** (mapped drives, `\\server\share` folders) are indexed by name only and
+  listed again about once a week, at a random hour per computer, so a file server shared by
+  many people is not walked by all of them at every login. Seek does not watch them for
+  changes, and a share that goes offline (VPN off) keeps its results until it is back.
+  *Full rebuild* in Settings lists them again right away.
 - **Case-only renames made in Explorer** (`report.pdf` → `Report.pdf`) keep the old
   spelling in results until the next rescan; renames made in Seek (F2) show at once.
 - **File names that aren't valid Unicode** (rare, unpaired UTF-16 surrogates) are stored
