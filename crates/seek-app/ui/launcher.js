@@ -193,7 +193,7 @@
     let cls = '', text, tip = '';
     if (status.scanning) {
       cls = 'busy';
-      text = status.indexed ? 'Indexing… ' + fmt(status.indexed) + ' items' : 'Indexing…';
+      text = status.scanned ? 'Indexing… ' + fmt(status.scanned) + ' items' : 'Indexing…';
     } else if (status.content_building) {
       cls = 'busy';
       text = 'Reading file contents…';

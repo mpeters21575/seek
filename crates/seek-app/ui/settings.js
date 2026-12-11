@@ -417,7 +417,7 @@
     const w = $('watch');
     if (s.scanning) {
       w.className = 'watch busy';
-      $('watch-text').textContent = s.indexed ? 'Indexing… ' + fmt(s.indexed) + ' items' : 'Indexing…';
+      $('watch-text').textContent = s.scanned ? 'Indexing… ' + fmt(s.scanned) + ' items' : 'Indexing…';
     } else if (s.watching) {
       w.className = 'watch';
       $('watch-text').textContent = 'Watching for changes';
@@ -430,7 +430,6 @@
     parts.push(s.memory_mb + ' MB');
     if (s.last_scan_ms) parts.push((s.last_scan_quick ? 'quick re-index ' : 'full scan ') + (s.last_scan_ms / 1000).toFixed(1) + ' s');
     $('stats').textContent = parts.join(' · ');
-    $('full-reindex').classList.toggle('disabled', !!s.scanning);
     // Drives come and go while Settings is open; update the line in place (keeps focus).
     const ext = $('index-opts').querySelector('[data-id="external"] .switch-sub');
     if (ext) ext.textContent = optSub('external', INDEX_OPTS.find((o) => o[0] === 'external')[2]);
@@ -480,7 +479,7 @@
   });
   $('full-reindex').addEventListener('click', (e) => {
     e.preventDefault();
-    if (st.status.scanning) return;
+    // Also while a scan runs: it starts that scan over, which frees one stuck on a drive.
     $('reindex').disabled = true;
     invoke('rescan', { full: true });
   });

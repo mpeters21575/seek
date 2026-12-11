@@ -49,13 +49,13 @@
     settingsFile: '~\\AppData\\Roaming\\Seek\\settings.toml',
     indexDir: 'C:\\Users\\you\\AppData\\Local\\SeekIndex',
     defaultIndexDir: 'C:\\Users\\you\\AppData\\Local\\SeekIndex',
-    status: { indexed: 412803, scanning: false, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~', 'D:\\', 'L:\\', 'Z:\\'], drives: ['L:\\', 'Z:\\'] },
+    status: { indexed: 412803, scanning: false, scanned: 0, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~', 'D:\\', 'L:\\', 'Z:\\'], drives: ['L:\\', 'Z:\\'] },
     platform: 'windows',
     autostart: true,
     version: '0.6.2',
   };
   // Preview-only: ?indexing=1 shows the launcher while the indexer is running.
-  if (new URLSearchParams(location.search).get('indexing')) Object.assign(state.status, { scanning: true, indexed: 128442 });
+  if (new URLSearchParams(location.search).get('indexing')) Object.assign(state.status, { scanning: true, indexed: 128442, scanned: 128442 });
   const listeners = {};
   const emit = (ev, payload) => (listeners[ev] || []).forEach((cb) => cb({ payload }));
 

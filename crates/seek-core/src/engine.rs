@@ -66,6 +66,8 @@ pub struct SearchResponse {
 pub struct Status {
     pub indexed: usize,
     pub scanning: bool,
+    /// Entries listed so far by the scan that is running (0 when none runs).
+    pub scanned: usize,
     pub watching: bool,
     pub content_docs: usize,
     pub content_building: bool,
@@ -268,7 +270,8 @@ pub struct Engine {
     /// and the index settings it used. A quick re-index needs both.
     scan_started: AtomicI64,
     scan_fingerprint: AtomicU64,
-    /// Set by shutdown: a running scan stops early and is thrown away.
+    /// Set by shutdown, or when a scan with other settings or a full re-index is asked
+    /// for: the running scan stops early and is thrown away. Cleared when a scan starts.
     scan_cancel: AtomicBool,
     me: std::sync::Weak<Engine>,
     content_worker: RwLock<Option<Arc<ContentWorker>>>,
@@ -550,13 +553,19 @@ impl Engine {
                             me.set_status(|s| s.scanning = false);
                             std::thread::sleep(Duration::from_secs(2));
                         }
+                        Err(_) if me.stopping.load(Ordering::Relaxed) => return,
                         Err(_) => {
-                            log::error!("indexer crashed too often; live updates are off");
+                            log::error!("indexer crashed too often; live updates are off until the next re-index");
                             me.set_status(|s| {
                                 s.scanning = false;
                                 s.watching = false;
                             });
-                            return;
+                            // Otherwise "Re-index now" and every later request would go
+                            // unanswered for the rest of the session.
+                            if !me.wait_for_rescan(&rx) {
+                                return;
+                            }
+                            restarts = 0;
                         }
                     }
                 }
@@ -600,6 +609,9 @@ impl Engine {
             move_caches(&old_dir, &new_dir);
         }
         if old.index_fingerprint() != new.index_fingerprint() {
+            // A scan still listing the old locations (a slow network share can take
+            // minutes) must not hold up the new ones.
+            self.scan_cancel.store(true, Ordering::SeqCst);
             let _ = self.tx.send(Cmd::Rescan(true, Net::All));
         } else if old.index.contents != new.index.contents {
             let _ = self.tx.send(Cmd::Content);
@@ -610,7 +622,12 @@ impl Engine {
     /// Re-index. `full == false` lists only folders that changed since the last scan
     /// (falls back to a full scan when there is no earlier scan to compare with).
     /// A full re-index also lists network shares again; a quick one leaves them.
+    /// A full re-index also restarts a scan that is already running, so it can't be
+    /// stuck behind one that hangs on an unreachable drive.
     pub fn request_rescan(&self, full: bool) {
+        if full {
+            self.scan_cancel.store(true, Ordering::SeqCst);
+        }
         let _ = self.tx.send(Cmd::Rescan(full, if full { Net::All } else { Net::Keep }));
     }
 
@@ -1037,6 +1054,12 @@ impl Engine {
         loop {
             if let (Some((full, net)), false) = (need_scan, self.stopping.load(Ordering::Relaxed)) {
                 need_scan = None;
+                // Say so before resolving the roots: probing a disconnected network drive
+                // can take many seconds, and the switch must not look like it did nothing.
+                self.set_status(|s| {
+                    s.scanning = true;
+                    s.scanned = 0;
+                });
                 let settings = self.settings();
                 let roots = resolve_roots(&settings);
                 // Watch first so nothing that changes during the scan is missed.
@@ -1050,7 +1073,9 @@ impl Engine {
                     s.drives = drives;
                 });
                 if !self.full_scan(&settings, &roots, full, net) {
-                    continue; // stopped by shutdown
+                    // Stopped by shutdown, or replaced by a newer request that is already
+                    // queued and is picked up next.
+                    continue;
                 }
                 self.save_index();
                 dirty = false;
@@ -1145,6 +1170,22 @@ impl Engine {
         }
     }
 
+    /// After the indexer gave up: answer only shutdown until a re-index is asked for.
+    /// Returns true to start the indexer again, false to stop.
+    fn wait_for_rescan(&self, rx: &Receiver<Cmd>) -> bool {
+        loop {
+            match rx.recv() {
+                Ok(Cmd::Rescan(..)) => return !self.stopping.load(Ordering::Relaxed),
+                Ok(Cmd::Shutdown(ack)) => {
+                    let _ = ack.send(());
+                    return false;
+                }
+                Ok(Cmd::Paths(_) | Cmd::Content) => {}
+                Err(_) => return false,
+            }
+        }
+    }
+
     fn save_index(&self) {
         let fp = self.settings.read().index_fingerprint();
         if let Err(e) = persist::save_index(&self.index_cache(), &self.index.read(), fp) {
@@ -1182,6 +1223,13 @@ impl Engine {
 
     /// Returns false if stopped by shutdown (the old index is kept).
     fn full_scan(&self, s: &Settings, roots: &[String], full: bool, net: Net) -> bool {
+        // Clear first, then check: a shutdown sets `stopping` before `scan_cancel`, so it
+        // is either seen here or cancels this scan.
+        self.scan_cancel.store(false, Ordering::SeqCst);
+        if self.stopping.load(Ordering::SeqCst) {
+            self.set_status(|st| st.scanning = false);
+            return false;
+        }
         let t0 = Instant::now();
         let started = unix_now();
         let fp = s.index_fingerprint();
@@ -1235,10 +1283,13 @@ impl Engine {
             sc.spawn(|| {
                 while !done.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(250));
-                    if !had_index {
-                        let n = progress.load(Ordering::Relaxed);
-                        self.set_status(|st| st.indexed = n);
-                    }
+                    let n = progress.load(Ordering::Relaxed);
+                    self.set_status(|st| {
+                        st.scanned = n;
+                        if !had_index {
+                            st.indexed = n;
+                        }
+                    });
                 }
             });
             let _done = Done(&done);
@@ -1622,6 +1673,43 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(20), "full re-index did not list the share");
             std::thread::sleep(Duration::from_millis(50));
         }
+        e.shutdown();
+    }
+
+    #[test]
+    fn a_cancelled_scan_does_not_block_later_rescans() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("first.txt"), "x").unwrap();
+        let paths = Paths::in_dirs(&tmp.path().join("cfg"), &tmp.path().join("cache"));
+        let mut s = Settings::default();
+        s.index.roots = vec![root.to_string_lossy().into()];
+        s.save(&paths.settings_file).unwrap();
+        let e = Engine::new(paths);
+        e.start();
+        wait_for(&e, |s| !s.scanning && s.indexed >= 1);
+
+        // A full re-index while nothing runs leaves the cancel flag set; the scan it
+        // asks for must still run, and so must a quick one after it.
+        std::fs::write(root.join("second.txt"), "x").unwrap();
+        e.request_rescan(true);
+        wait_for(&e, |s| !s.scanning && s.indexed >= 2);
+        assert!(e.search("second", Scope::All, 10).unwrap().hits.iter().any(|h| h.name == "second.txt"));
+        e.scan_cancel.store(true, Ordering::SeqCst);
+        std::fs::write(root.join("third.txt"), "x").unwrap();
+        e.request_rescan(false);
+        wait_for(&e, |s| !s.scanning && s.indexed >= 3);
+
+        // Changing what to index cancels and re-runs; the new location is listed.
+        let more = tmp.path().join("more");
+        std::fs::create_dir_all(&more).unwrap();
+        std::fs::write(more.join("added.txt"), "x").unwrap();
+        let mut s2 = e.settings();
+        s2.index.roots.push(more.to_string_lossy().into());
+        e.update_settings(s2).unwrap();
+        wait_for(&e, |s| !s.scanning && s.roots.len() == 2 && s.indexed >= 4);
+        assert!(e.search("added", Scope::All, 10).unwrap().hits.iter().any(|h| h.name == "added.txt"));
         e.shutdown();
     }
 
