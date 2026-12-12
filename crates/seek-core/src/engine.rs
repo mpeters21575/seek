@@ -8,7 +8,7 @@
 use crate::apps::{self, App};
 use crate::content::{self, ContentIndex, Doc};
 use crate::history::History;
-use crate::index::{Index, F_DELETED, F_ROOT, NO_PARENT};
+use crate::index::{Index, Meta, F_DELETED, F_HIDDEN, F_ROOT, NO_PARENT};
 use crate::policy::Policy;
 use crate::preview::{self, Details};
 use crate::rules::Rules;
@@ -44,6 +44,10 @@ pub struct Hit {
     /// there is only one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub copies: Vec<Location>,
+    /// The entry itself is hidden (dotfile, or hidden/system attribute). A normal file
+    /// inside a hidden folder is not, the same as in Explorer.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// One location of a file that exists more than once.
@@ -388,6 +392,11 @@ fn group_copies(cands: Vec<Cand>, idx: &Index) -> (Vec<Vec<Cand>>, usize) {
 fn copy_of(path: &str, idx: &Index) -> Location {
     let mtime = idx.find_path(path).map_or(0, |id| idx.meta(id).mtime);
     Location { path: path.to_string(), dir: display_path(parent_of(path)), modified: format::modified(mtime) }
+}
+
+#[inline]
+fn size_hidden(m: &Meta) -> (u64, bool) {
+    (m.size, m.is(F_HIDDEN))
 }
 
 fn lower_key(p: &str) -> String {
@@ -831,10 +840,11 @@ impl Engine {
     }
 
     fn make_hit(&self, c: Cand, idx: &Index, apps: &[App], ci: Option<&ContentIndex>, q: &ParsedQuery, m: &mut nucleo_matcher::Matcher) -> Hit {
-        let size = match &c.src {
-            Src::Entry(id) => idx.meta(*id).size,
-            Src::App(_) | Src::Hist(_, Kind::App) => 0,
-            _ => idx.find_path(&c.path).map_or(0, |id| idx.meta(id).size),
+        // One lookup gives both: size and the hidden flag come from the same entry.
+        let (size, hidden) = match &c.src {
+            Src::Entry(id) => size_hidden(idx.meta(*id)),
+            Src::App(_) | Src::Hist(_, Kind::App) => (0, false),
+            _ => idx.find_path(&c.path).map_or((0, false), |id| size_hidden(idx.meta(id))),
         };
         let (name, dir, kind, content) = match &c.src {
             Src::Entry(id) => (idx.name(*id).to_string(), display_path(&idx.dir(*id)), idx.meta(*id).kind(), false),
@@ -854,7 +864,7 @@ impl Engine {
             Kind::File => preview::ext_upper(&name),
         };
         let hl = search::to_ranges(&search::highlight_name(&name, q, m));
-        Hit { path: c.path, name, dir, kind, ext, hl, content, size, copies: Vec::new() }
+        Hit { path: c.path, name, dir, kind, ext, hl, content, size, copies: Vec::new(), hidden }
     }
 
     /// Empty query: things you opened recently, then recently modified files.
@@ -878,6 +888,7 @@ impl Engine {
                 content: false,
                 size: 0,
                 copies: Vec::new(),
+                hidden: false,
             }));
             return SearchResponse { total, hits, dup_sets: 0, micros: t0.elapsed().as_micros() as u64 };
         }
@@ -905,8 +916,8 @@ impl Engine {
                         Kind::App => "APP".into(),
                         Kind::File => preview::ext_upper(&item.name),
                     };
-                    let size = if item.kind == Kind::File { idx.find_path(&item.path).map_or(0, |id| idx.meta(id).size) } else { 0 };
-                    hits.push(Hit { path: item.path, name: item.name, dir, kind: item.kind, ext, hl: Vec::new(), content: false, size, copies: Vec::new() });
+                    let (size, hidden) = if item.kind == Kind::App { (0, false) } else { idx.find_path(&item.path).map_or((0, false), |id| size_hidden(idx.meta(id))) };
+                    hits.push(Hit { path: item.path, name: item.name, dir, kind: item.kind, ext, hl: Vec::new(), content: false, size, copies: Vec::new(), hidden });
                     total += 1;
                 }
             }
@@ -925,8 +936,8 @@ impl Engine {
             let name = idx.name(id).to_string();
             let kind = idx.meta(id).kind();
             let ext = if kind == Kind::Folder { String::new() } else { preview::ext_upper(&name) };
-            let size = idx.meta(id).size;
-            hits.push(Hit { dir: display_path(parent_of(&path)), path, name, kind, ext, hl: Vec::new(), content: false, size, copies: Vec::new() });
+            let (size, hidden) = size_hidden(idx.meta(id));
+            hits.push(Hit { dir: display_path(parent_of(&path)), path, name, kind, ext, hl: Vec::new(), content: false, size, copies: Vec::new(), hidden });
         }
         drop(idx);
         self.check_exists_later(unknown);
@@ -1991,6 +2002,40 @@ mod tests {
         assert!(n.due(r"\\server\share", 7, 1000 + NET_RESCAN.0 + NET_RESCAN.1));
         assert!(n.due(r"\\server\share", 8, 1001), "other settings: list again");
         assert!(n.due(r"\\other\share", 7, 1001), "never listed");
+    }
+
+    #[test]
+    fn hits_say_when_the_entry_itself_is_hidden() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("files");
+        std::fs::create_dir_all(root.join(".vault")).unwrap();
+        std::fs::write(root.join(".zebracache"), b"x").unwrap();
+        std::fs::write(root.join(".vault/zebra-inside.txt"), b"x").unwrap();
+        std::fs::write(root.join("zebra-plain.txt"), b"x").unwrap();
+        let paths = Paths::in_dirs(&tmp.path().join("cfg"), &tmp.path().join("cache"));
+        let mut s = Settings::default();
+        s.index.roots = vec![root.to_string_lossy().into()];
+        s.index.external = false;
+        s.index.hidden = true;
+        s.save(&paths.settings_file).unwrap();
+        let e = Engine::new(paths);
+        e.start();
+        wait_for(&e, |s| !s.scanning && s.indexed >= 4);
+
+        let r = e.search("zebra", Scope::All, 50).unwrap();
+        let hidden = |name: &str| r.hits.iter().find(|h| h.name == name).unwrap_or_else(|| panic!("{name} not in {:?}", r.hits)).hidden;
+        assert!(hidden(".zebracache"));
+        assert!(!hidden("zebra-plain.txt"));
+        // Only the entry's own flag counts: a normal file in a hidden folder is not marked.
+        assert!(!hidden("zebra-inside.txt"));
+        let folder = e.search("vault", Scope::All, 50).unwrap();
+        assert!(folder.hits.iter().any(|h| h.name == ".vault" && h.hidden));
+
+        // The field is left out when false, so normal results stay as small as before.
+        let json = serde_json::to_value(&r.hits).unwrap();
+        for h in json.as_array().unwrap() {
+            assert_eq!(h.get("hidden").is_some(), h["name"] == ".zebracache", "{h}");
+        }
     }
 
     #[test]
