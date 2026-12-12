@@ -9,6 +9,7 @@ use crate::apps::{self, App};
 use crate::content::{self, ContentIndex, Doc};
 use crate::history::History;
 use crate::index::{Index, F_DELETED, F_ROOT, NO_PARENT};
+use crate::policy::Policy;
 use crate::preview::{self, Details};
 use crate::rules::Rules;
 use crate::search::{self, ParsedQuery, SearchOpts};
@@ -70,6 +71,9 @@ pub struct Status {
     pub scanned: usize,
     pub watching: bool,
     pub content_docs: usize,
+    /// Documents not searchable by content because there are more than Seek reads
+    /// (the least recently changed ones). 0 when everything fits.
+    pub content_left_out: usize,
     pub content_building: bool,
     pub apps: usize,
     pub last_scan_ms: u64,
@@ -193,12 +197,60 @@ impl NetScans {
 const INDEX_FILE: &str = "index.bin";
 const NET_FILE: &str = "network.txt";
 const CONTENT_FILE: &str = "content.bin";
-/// The finished document index, written by the worker process.
-const CONTENT_INDEX_FILE: &str = "content.idx";
+/// The finished document index, written by the worker process and mapped by the
+/// app. A mapped file can't be replaced, so every build writes a new one,
+/// `content-<number>.idx`, and the older ones are deleted once nothing uses them.
+const CONTENT_INDEX_PREFIX: &str = "content-";
+const CONTENT_INDEX_EXT: &str = "idx";
+/// The single file of versions before 0.7, which is no longer read.
+const OLD_CONTENT_INDEX_FILE: &str = "content.idx";
+
+/// Document index files in `dir`, oldest first.
+fn content_index_files(dir: &Path) -> Vec<(u64, PathBuf)> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut found: Vec<(u64, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let n = path.file_name()?.to_str()?.strip_prefix(CONTENT_INDEX_PREFIX)?.strip_suffix(CONTENT_INDEX_EXT)?.strip_suffix('.')?.parse().ok()?;
+            Some((n, path))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Files a document reader left behind when it was stopped halfway (its list of
+/// documents, a half-written index). Only at start: later one may be in use.
+fn drop_content_leftovers(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("content") && (name.ends_with(".idx.tmp") || name.ends_with(".list")) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Delete every document index file except `keep`. One that a search still has
+/// mapped stays (Windows refuses) and goes the next time.
+fn drop_old_content_indexes(dir: &Path, keep: Option<&Path>) {
+    let _ = std::fs::remove_file(dir.join(OLD_CONTENT_INDEX_FILE));
+    for (_, path) in content_index_files(dir) {
+        if Some(path.as_path()) != keep {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
 
 /// Runs the document reader in another process: (document list, text cache,
 /// output index, cancel flag) → success. See [`Engine::set_content_worker`].
 pub type ContentWorker = dyn Fn(&Path, &Path, &Path, &AtomicBool) -> bool + Send + Sync;
+
+/// Gets the shell's thumbnail for a file from a helper process: path → what
+/// [`crate::thumb::shell_thumbnail`] returned there. See [`Engine::set_thumbnailer`].
+pub type Thumbnailer = dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync;
 
 fn index_dir_for(paths: &Paths, s: &Settings) -> PathBuf {
     if s.index.dir.is_empty() {
@@ -222,8 +274,11 @@ fn check_index_dir(dir: &Path) -> std::io::Result<()> {
 /// Move the cache files to a new folder (rename, or copy + delete across drives).
 /// Nothing is rebuilt: the index in memory is unchanged, only where it is saved.
 fn move_caches(from: &Path, to: &Path) {
-    for name in [INDEX_FILE, CONTENT_FILE, CONTENT_INDEX_FILE, NET_FILE] {
-        let (a, b) = (from.join(name), to.join(name));
+    let content_indexes = content_index_files(from);
+    let names =
+        [INDEX_FILE, CONTENT_FILE, NET_FILE].map(std::ffi::OsString::from).into_iter().chain(content_indexes.iter().filter_map(|(_, p)| p.file_name().map(|n| n.to_os_string())));
+    for name in names {
+        let (a, b) = (from.join(&name), to.join(&name));
         if !a.is_file() || a == b {
             continue;
         }
@@ -247,6 +302,7 @@ type Listener = Box<dyn Fn(&Status) + Send + Sync>;
 pub struct Engine {
     paths: Paths,
     settings: RwLock<Settings>,
+    policy: Policy,
     index: RwLock<Index>,
     apps: RwLock<Arc<Vec<App>>>,
     content: RwLock<Option<Arc<ContentIndex>>>,
@@ -275,6 +331,7 @@ pub struct Engine {
     scan_cancel: AtomicBool,
     me: std::sync::Weak<Engine>,
     content_worker: RwLock<Option<Arc<ContentWorker>>>,
+    thumbnailer: RwLock<Option<Arc<Thumbnailer>>>,
     /// Whether history paths outside the index still exist, checked off the search
     /// path (a disconnected network drive can block `exists()` for seconds).
     exists_cache: Mutex<rustc_hash::FxHashMap<String, (bool, Instant)>>,
@@ -416,14 +473,18 @@ fn external_only(s: &Settings, roots: &[String]) -> Vec<String> {
 
 impl Engine {
     pub fn new(paths: Paths) -> Arc<Engine> {
-        let settings = Settings::load(&paths.settings_file);
+        let policy = Policy::load(&paths.policy_file);
+        let mut settings = Settings::load(&paths.settings_file);
+        policy.apply(&mut settings);
         let history = History::load(&paths.history_file);
         let (tx, rx) = crossbeam_channel::unbounded();
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             content_worker: RwLock::new(None),
+            thumbnailer: RwLock::new(None),
             settings: RwLock::new(settings),
+            policy,
             index: RwLock::new(Index::new()),
             apps: RwLock::new(Arc::new(Vec::new())),
             content: RwLock::new(None),
@@ -471,6 +532,13 @@ impl Engine {
     /// itself with a worker flag). Without one, documents are read on a thread.
     pub fn set_content_worker(&self, worker: Arc<ContentWorker>) {
         *self.content_worker.write() = Some(worker);
+    }
+
+    /// Show the Windows shell's thumbnail for files Seek has no preview of its own
+    /// for. The app passes a function that asks a helper process, so the shell's
+    /// thumbnail handlers never run inside Seek. Without one, those files show no picture.
+    pub fn set_thumbnailer(&self, thumbnailer: Arc<Thumbnailer>) {
+        *self.thumbnailer.write() = Some(thumbnailer);
     }
 
     fn content_cache(&self) -> PathBuf {
@@ -526,7 +594,13 @@ impl Engine {
             *self.index.write() = idx;
             if self.settings.read().index.contents {
                 // Searchable inside documents right away; the refresh follows.
-                if let Some(ci) = ContentIndex::load(&self.index_dir().join(CONTENT_INDEX_FILE)) {
+                // The newest file that opens; a build that died halfway leaves none behind
+                // (it writes under another name first), a damaged one is skipped.
+                let dir = self.index_dir();
+                drop_content_leftovers(&dir);
+                let newest = content_index_files(&dir).into_iter().rev().find_map(|(_, path)| Some((ContentIndex::load(&path)?, path)));
+                drop_old_content_indexes(&dir, newest.as_ref().map(|(_, p)| p.as_path()));
+                if let Some((ci, _)) = newest {
                     *self.content.write() = Some(Arc::new(ci));
                 }
             }
@@ -590,10 +664,16 @@ impl Engine {
         self.settings.read().clone()
     }
 
+    /// What the administrator fixed for this computer.
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
     /// Save and apply settings. Re-indexes only if what-to-index changed.
     /// If saving fails nothing changes, so the running app always matches the file.
     pub fn update_settings(&self, mut new: Settings) -> std::io::Result<Settings> {
         new.sanitize();
+        self.policy.apply(&mut new);
         let (old_dir, new_dir) = (self.index_dir(), index_dir_for(&self.paths, &new));
         if new_dir != old_dir {
             check_index_dir(&new_dir).map_err(|e| std::io::Error::other(format!("can't store the index in {}: {e}", new_dir.display())))?;
@@ -685,17 +765,17 @@ impl Engine {
                 let (n, docs) = ci.query(&terms, 200);
                 let shown = docs.len();
                 for d in docs {
-                    let doc = &ci.docs[d as usize];
-                    if (scope == Scope::Recent && doc.mtime < cutoff)
-                        || seen.contains(&lower_key(&doc.path))
-                        || q.ext_filter(file_name(&doc.path), true).is_none()
-                        || idx.find_path(&doc.path).is_none()
+                    let (path, mtime) = (ci.doc_path(d), ci.doc_mtime(d));
+                    if (scope == Scope::Recent && mtime < cutoff)
+                        || seen.contains(&lower_key(path))
+                        || q.ext_filter(file_name(path), true).is_none()
+                        || idx.find_path(path).is_none()
                     {
                         continue;
                     }
                     total += 1;
-                    seen.insert(lower_key(&doc.path));
-                    cands.push(Cand { score: CONTENT_SCORE + search::recency_bonus(doc.mtime, now), src: Src::Doc(d), path: doc.path.clone() });
+                    seen.insert(lower_key(path));
+                    cands.push(Cand { score: CONTENT_SCORE + search::recency_bonus(mtime, now), src: Src::Doc(d), path: path.to_string() });
                 }
                 total += n - shown;
             }
@@ -760,7 +840,7 @@ impl Engine {
             Src::Entry(id) => (idx.name(*id).to_string(), display_path(&idx.dir(*id)), idx.meta(*id).kind(), false),
             Src::App(i) => (apps[*i].name.clone(), display_path(&apps[*i].dir), Kind::App, false),
             Src::Doc(d) => {
-                let p = &ci.expect("doc hit without content index").docs[*d as usize].path;
+                let p = ci.expect("doc hit without content index").doc_path(*d);
                 (file_name(p).to_string(), display_path(parent_of(p)), Kind::File, true)
             }
             Src::Hist(name, kind) => {
@@ -901,7 +981,8 @@ impl Engine {
         let gen = self.details_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let with_preview = self.settings.read().preview;
         if !(with_preview && kind == Kind::File && preview::heavy_preview(path)) {
-            return preview::details(path, kind, with_preview);
+            let d = preview::details(path, kind, with_preview);
+            return if with_preview && kind == Kind::File { self.with_thumbnail(d, path, gen) } else { d };
         }
         let _one_at_a_time = self.heavy_preview.lock();
         if self.details_gen.load(Ordering::SeqCst) != gen {
@@ -911,6 +992,30 @@ impl Engine {
             return d;
         }
         preview::details(path, kind, true)
+    }
+
+    /// Fill an empty preview with the shell's thumbnail, for the file types that
+    /// may have one. One helper at a time, and none for a selection already left.
+    fn with_thumbnail(&self, mut d: Details, path: &str, gen: u64) -> Details {
+        let ext = search::ext_of(file_name(path)).to_ascii_lowercase();
+        if d.preview != preview::Preview::None || !crate::thumb::worth_asking(&ext) {
+            return d;
+        }
+        let Some(thumbnailer) = self.thumbnailer.read().clone() else { return d };
+        // Online-only: a thumbnail would download the file.
+        if walk::cloud_only(Path::new(path)) {
+            return d;
+        }
+        let _one_at_a_time = self.heavy_preview.lock();
+        if self.details_gen.load(Ordering::SeqCst) != gen {
+            d.stale = true;
+            return d;
+        }
+        if let Some(bmp) = thumbnailer(path).filter(|b| crate::thumb::is_thumbnail(b)) {
+            use base64::Engine as _;
+            d.preview = preview::Preview::Image { src: format!("data:image/bmp;base64,{}", base64::engine::general_purpose::STANDARD.encode(bmp)) };
+        }
+        d
     }
 
     /// Open (or reveal) and remember it for "Rank by recent use".
@@ -927,6 +1032,16 @@ impl Engine {
         };
         std::thread::spawn(move || snap.save());
         Ok(())
+    }
+
+    /// Why opening `path` should be confirmed first, if it should: it would run a
+    /// program that came from somewhere else. `None` when the user switched the
+    /// question off. Reads the disk; call it off the UI thread.
+    pub fn run_warning(&self, path: &str, kind: Kind) -> Option<&'static str> {
+        if kind != Kind::File || !self.settings.read().confirm_run {
+            return None;
+        }
+        actions::run_warning(path)
     }
 
     pub fn open_with(&self, path: &str) -> std::io::Result<()> {
@@ -1506,7 +1621,7 @@ impl Engine {
             // Stop any build still running, or it would install its result anyway.
             self.content_cancel.lock().store(true, Ordering::SeqCst);
             *self.content.write() = None;
-            self.set_status(|s| s.content_building = false);
+            self.set_status(|s| (s.content_building, s.content_left_out) = (false, 0));
             self.refresh_counts();
             return;
         }
@@ -1516,23 +1631,34 @@ impl Engine {
             cur.store(true, Ordering::SeqCst);
             *cur = cancel.clone();
         }
-        let files: Vec<Doc> = {
+        let (files, left_out) = {
             let idx = self.index.read();
             // Never read documents on network shares: every client would pull every
             // document from the file server. Their names are still indexed.
             let remote: Vec<String> = idx.root_names().filter(|r| drives::is_remote(r)).map(str::to_string).collect();
-            (0..idx.len() as u32)
-                .filter(|&id| {
+            let mut files = Vec::new();
+            let left_out = content::newest_docs(
+                (0..idx.len() as u32).filter(|&id| {
                     let m = idx.meta(id);
                     m.kind() == Kind::File && m.flags & (F_DELETED | F_ROOT) == 0 && is_doc(idx.name(id))
-                })
-                .map(|id| Doc { path: idx.path(id), mtime: idx.meta(id).mtime })
-                .filter(|d| !remote.iter().any(|r| settings::starts_with_path(&d.path, r)))
-                .collect()
+                }),
+                |id| idx.meta(id).mtime,
+                |id| {
+                    let path = idx.path(id);
+                    if !content::secret(&path) && !remote.iter().any(|r| settings::starts_with_path(&path, r)) {
+                        files.push(Doc { path, mtime: idx.meta(id).mtime });
+                    }
+                },
+            );
+            (files, left_out)
         };
+        self.set_status(|s| s.content_left_out = left_out);
         let me = self.clone();
         let cache = self.content_cache();
-        let out = self.index_dir().join(CONTENT_INDEX_FILE);
+        let dir = self.index_dir();
+        // A name no earlier file has: the one in use is mapped and can't be written over.
+        let number = content_index_files(&dir).last().map_or(0, |(n, _)| n + 1).max(unix_now().max(0) as u64);
+        let out = dir.join(format!("{CONTENT_INDEX_PREFIX}{number}.{CONTENT_INDEX_EXT}"));
         let worker = self.content_worker.read().clone();
         std::thread::Builder::new()
             .name("seek-content".into())
@@ -1548,9 +1674,11 @@ impl Engine {
                             run(&list, &cache, &out, &cancel)
                         };
                         let _ = std::fs::remove_file(&list);
-                        if ok && !cancel.load(Ordering::SeqCst) {
-                            ContentIndex::load(&out)
+                        let loaded = if ok && !cancel.load(Ordering::SeqCst) { ContentIndex::load(&out) } else { None };
+                        if loaded.is_some() {
+                            loaded
                         } else {
+                            let _ = std::fs::remove_file(&out);
                             if !cancel.load(Ordering::SeqCst) {
                                 log::error!("the document reader process failed; keeping the previous document index");
                             }
@@ -1569,9 +1697,24 @@ impl Engine {
                 if let Some(ci) = built {
                     log::info!("content index: {} documents in {:?}", ci.len(), t.elapsed());
                     // Hold the lock while checking, so a cancel can't slip in between.
-                    let mut slot = me.content.write();
-                    if !cancel.load(Ordering::SeqCst) {
-                        *slot = Some(Arc::new(ci));
+                    let installed = {
+                        let mut slot = me.content.write();
+                        if cancel.load(Ordering::SeqCst) {
+                            drop(ci); // unmapped, so its file can be deleted below
+                            false
+                        } else {
+                            *slot = Some(Arc::new(ci));
+                            true
+                        }
+                    };
+                    // After the lock: deleting files is disk work. A cancelled build's
+                    // file goes too; whatever is installed has another name.
+                    if out.is_file() {
+                        if installed {
+                            drop_old_content_indexes(&dir, Some(&out));
+                        } else {
+                            let _ = std::fs::remove_file(&out);
+                        }
                     }
                 }
                 if !cancel.load(Ordering::SeqCst) {
@@ -1607,6 +1750,128 @@ mod tests {
         let mut roots = own.clone();
         roots.push("/somewhere/else".into());
         assert_eq!(external_only(&s, &roots), vec!["/somewhere/else".to_string()]);
+    }
+
+    #[test]
+    fn secrets_stay_out_of_the_document_index_and_policy_wins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let docs = tmp.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("notes.md"), "quetzal meeting notes").unwrap();
+        std::fs::write(docs.join("passwords.txt"), "quetzal hunter2secret").unwrap();
+        std::fs::write(docs.join("prod.env"), "API_KEY=quetzal").unwrap();
+        let paths = Paths::in_dirs(&tmp.path().join("cfg"), &tmp.path().join("cache"));
+        let mut s = Settings::default();
+        s.index.roots = vec![docs.to_string_lossy().into()];
+        s.confirm_run = false;
+        s.save(&paths.settings_file).unwrap();
+        std::fs::write(&paths.policy_file, "confirm_run = true\n[index]\nskip = [\"Finance\"]\n").unwrap();
+
+        let e = Engine::new(paths);
+        e.start();
+        wait_for(&e, |s| !s.scanning && s.indexed >= 3 && s.content_docs >= 1 && !s.content_building);
+        let r = e.search("quetzal", Scope::File, 10).unwrap();
+        let read: Vec<&str> = r.hits.iter().filter(|h| h.content).map(|h| h.name.as_str()).collect();
+        assert_eq!(read, vec!["notes.md"], "the password files are not read");
+        assert_eq!(e.status().content_docs, 1);
+        assert!(e.search("passwords", Scope::All, 10).unwrap().hits.iter().any(|h| h.name == "passwords.txt"), "still found by name");
+
+        // The policy beats settings.toml at start and the Settings window later.
+        assert!(e.settings().confirm_run);
+        let mut mine = e.settings();
+        mine.confirm_run = false;
+        mine.index.skip.retain(|r| r != "Finance");
+        let saved = e.update_settings(mine).unwrap();
+        assert!(saved.confirm_run && saved.index.skip.iter().any(|r| r == "Finance"));
+        assert_eq!(e.policy().locked(), vec!["confirm_run"]);
+    }
+
+    #[test]
+    fn shell_thumbnails_fill_empty_previews_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::in_dirs(&tmp.path().join("cfg"), &tmp.path().join("cache"));
+        let e = Engine::new(paths);
+        let file = |name: &str, bytes: &[u8]| {
+            let p = tmp.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        let (photo, notes, tool, fake) = (file("photo.HEIC", b"\0\0\0 ftypheic"), file("notes.txt", b"hello"), file("tool.exe", b"MZ\0\0"), file("fake.psd", b"\0\x01\x02"));
+        let picture = |d: &Details| matches!(&d.preview, preview::Preview::Image { src } if src.starts_with("data:image/bmp;base64,"));
+        assert!(!picture(&e.details(&photo, Kind::File)), "no helper: no picture");
+
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        e.set_thumbnailer(Arc::new(move |p: &str| {
+            log.lock().push(file_name(p).to_string());
+            // A helper that answers with something that is not a thumbnail.
+            if p.ends_with("fake.psd") {
+                return Some(b"<svg onload=alert(1)>".to_vec());
+            }
+            crate::thumb::bmp(2, 2, &[9u8; 16])
+        }));
+        assert!(picture(&e.details(&photo, Kind::File)));
+        assert!(matches!(e.details(&notes, Kind::File).preview, preview::Preview::Text { .. }), "Seek's own preview stays");
+        assert_eq!(e.details(&tool, Kind::File).preview, preview::Preview::None);
+        assert_eq!(e.details(&fake, Kind::File).preview, preview::Preview::None, "anything but a small bitmap is dropped");
+        assert_eq!(*asked.lock(), vec!["photo.HEIC", "fake.psd"], "only asked where a thumbnail is likely");
+    }
+
+    #[test]
+    fn document_index_files_replace_each_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let docs = tmp.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("one.md"), "okapi first").unwrap();
+        let paths = Paths::in_dirs(&tmp.path().join("cfg"), &tmp.path().join("cache"));
+        let mut s = Settings::default();
+        s.index.roots = vec![docs.to_string_lossy().into()];
+        s.save(&paths.settings_file).unwrap();
+        let cache_dir = tmp.path().join("cache");
+        let files = || content_index_files(&cache_dir).into_iter().map(|(_, p)| p).collect::<Vec<_>>();
+        let worker: Arc<ContentWorker> = Arc::new(|list: &Path, cache: &Path, out: &Path, _: &AtomicBool| content::run_worker(list, cache, out));
+        let finds = |e: &Engine, word: &str| e.search(word, Scope::File, 10).unwrap().hits.iter().filter(|h| h.content).map(|h| h.name.clone()).collect::<Vec<_>>();
+
+        let e = Engine::new(paths.clone());
+        e.set_content_worker(worker.clone());
+        e.start();
+        wait_for(&e, |s| !s.scanning && s.content_docs == 1 && !s.content_building);
+        let first = files();
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert_eq!(finds(&e, "okapi"), vec!["one.md"]);
+
+        // A second build writes a new file and removes the one before it.
+        std::fs::write(docs.join("two.md"), "okapi second").unwrap();
+        e.request_rescan(true);
+        wait_for(&e, |s| !s.scanning && s.content_docs == 2 && !s.content_building);
+        let t = Instant::now();
+        while files().len() != 1 && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let second = files();
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert_ne!(first, second);
+        e.shutdown();
+        drop(e);
+
+        // The next start finds it among leftovers: an old-format file, a newer file
+        // that is damaged, a half-written one.
+        std::fs::write(cache_dir.join(OLD_CONTENT_INDEX_FILE), b"old").unwrap();
+        std::fs::write(cache_dir.join("content-99999999999999.idx"), b"SEEKCIX\0 damaged").unwrap();
+        std::fs::write(cache_dir.join("content-5.idx.tmp"), b"half").unwrap();
+        std::fs::write(cache_dir.join("content-5.list"), b"1\t/x").unwrap();
+        let e = Engine::new(paths);
+        e.start();
+        assert_eq!(e.status().content_docs, 2, "searchable right away, before anything is read again");
+        let mut left: Vec<String> = std::fs::read_dir(&cache_dir)
+            .unwrap()
+            .flatten()
+            .map(|f| f.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("content") && n != CONTENT_FILE)
+            .collect();
+        left.sort();
+        assert_eq!(left, vec![second[0].file_name().unwrap().to_string_lossy().into_owned()]);
+        e.shutdown();
     }
 
     #[test]

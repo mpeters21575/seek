@@ -7,7 +7,7 @@
 
 use crate::types::Kind;
 use bytemuck::{Pod, Zeroable};
-use rustc_hash::{FxHashMap, FxHasher};
+use rustc_hash::FxHasher;
 use std::hash::{Hash, Hasher};
 
 pub const NO_PARENT: u32 = u32::MAX;
@@ -55,7 +55,9 @@ pub struct Index {
     pub(crate) deleted: usize,
     /// Bumped on every mutation; invalidates incremental-search caches.
     pub(crate) version: u64,
-    lookup: FxHashMap<u64, u32>,
+    /// (parent, name) → id, for resolving paths. Holds ids only (4 bytes a slot, where
+    /// a map from hash to id took 16): the key is read back from the entry itself.
+    lookup: hashbrown::HashTable<u32>,
     lookup_ready: bool,
 }
 
@@ -188,7 +190,7 @@ impl Index {
     }
 
     pub fn memory_bytes(&self) -> usize {
-        self.meta.capacity() * std::mem::size_of::<Meta>() + self.masks.capacity() * 8 + self.names.capacity() + self.lookup.capacity() * 16
+        self.meta.capacity() * std::mem::size_of::<Meta>() + self.masks.capacity() * 8 + self.names.capacity() + self.lookup.capacity() * 5
     }
 
     #[inline]
@@ -229,7 +231,7 @@ impl Index {
         self.masks.push(char_mask(name));
         self.names.extend_from_slice(name.as_bytes());
         if self.lookup_ready && parent != NO_PARENT {
-            self.lookup.insert(name_key(parent, name), id);
+            self.lookup_insert(id);
         }
         id
     }
@@ -276,21 +278,38 @@ impl Index {
     }
 
     pub fn build_lookup(&mut self) {
-        let mut map = FxHashMap::with_capacity_and_hasher(self.meta.len(), Default::default());
+        self.lookup = hashbrown::HashTable::with_capacity(self.meta.len() - self.deleted.min(self.meta.len()));
         for id in 0..self.meta.len() as u32 {
             let m = &self.meta[id as usize];
             if m.parent != NO_PARENT && !m.is(F_DELETED) {
-                map.insert(name_key(m.parent, self.name(id)), id);
+                self.lookup_insert(id);
             }
         }
-        self.lookup = map;
         self.lookup_ready = true;
     }
 
+    /// Add `id` under its (parent, name), replacing an older entry with the same
+    /// parent and name (a file that was deleted and created again).
+    fn lookup_insert(&mut self, id: u32) {
+        let Index { lookup, meta, names, .. } = self;
+        let name_of = |i: u32| {
+            let m = &meta[i as usize];
+            // SAFETY: as in `name`: `names` holds only whole `&str` values at these offsets.
+            unsafe { std::str::from_utf8_unchecked(&names[m.name_off as usize..m.name_off as usize + m.name_len as usize]) }
+        };
+        let key_of = |i: &u32| name_key(meta[*i as usize].parent, name_of(*i));
+        let (parent, name) = (meta[id as usize].parent, name_of(id));
+        match lookup.entry(name_key(parent, name), |&o| meta[o as usize].parent == parent && names_equal(name_of(o), name), key_of) {
+            hashbrown::hash_table::Entry::Occupied(mut e) => *e.get_mut() = id,
+            hashbrown::hash_table::Entry::Vacant(v) => {
+                v.insert(id);
+            }
+        }
+    }
+
     pub fn find_child(&self, parent: u32, name: &str) -> Option<u32> {
-        let id = *self.lookup.get(&name_key(parent, name))?;
-        let m = &self.meta[id as usize];
-        (m.parent == parent && !m.is(F_DELETED) && names_equal(self.name(id), name)).then_some(id)
+        let id = *self.lookup.find(name_key(parent, name), |&o| self.meta[o as usize].parent == parent && names_equal(self.name(o), name))?;
+        (!self.meta[id as usize].is(F_DELETED)).then_some(id)
     }
 
     /// Resolve an absolute path to an entry id (needs [`build_lookup`](Self::build_lookup)).
@@ -423,6 +442,23 @@ mod tests {
         assert_eq!(idx.find_path("/home/u/Documents/Finance/taxes.xlsx"), Some(4));
         assert_eq!(idx.find_path("/home/u/nope"), None);
         assert_eq!(idx.find_path("/home/u"), Some(0));
+    }
+
+    #[test]
+    fn lookup_replaces_recreated_names_and_grows() {
+        let mut idx = sample();
+        // Deleted and created again: the path resolves to the new entry.
+        idx.remove(2);
+        assert_eq!(idx.find_path("/home/u/Documents/Invoice.pdf"), None);
+        let again = idx.push("Invoice.pdf", 1, Kind::File, 0, false, false);
+        assert_eq!(idx.find_path("/home/u/Documents/Invoice.pdf"), Some(again));
+        // Far past the built capacity: the table rehashes from the entries themselves.
+        let ids: Vec<u32> = (0..5000).map(|i| idx.push(&format!("f{i}.txt"), 3, Kind::File, 0, false, false)).collect();
+        for (i, id) in ids.iter().enumerate() {
+            assert_eq!(idx.find_child(3, &format!("f{i}.txt")), Some(*id));
+        }
+        assert_eq!(idx.find_child(1, "f7.txt"), None, "same name under another folder");
+        assert_eq!(idx.find_path("/home/u/Documents/Finance/taxes.xlsx"), Some(4));
     }
 
     #[test]

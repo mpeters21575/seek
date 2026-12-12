@@ -334,7 +334,7 @@ All indexing, matching and file parsing is Rust. The window is a WebView2 page
 | Key | Action |
 |---|---|
 | ↑ / ↓, PgUp / PgDn | Move through results. The right pane previews the selection. |
-| ↵ | Open |
+| ↵ | Open. A program that was downloaded or sits on a network share asks first (*Run?*); programs installed on this PC start right away. |
 | Shift + ↵ | Open with… (choose the app) |
 | Ctrl + ↵ | Reveal in Explorer |
 | Alt + C | Copy path |
@@ -356,7 +356,15 @@ cloned `<use>` element: no image loading, nothing extra per keystroke.
 The preview pane shows the full path of the selection under its details, and images, the first lines of text and code files, the text of
 PDF (first pages, so large PDFs show quickly), Word, Excel and PowerPoint files (also the
 97–2003 `.doc`, `.xls` and `.ppt`, and macro-enabled files and templates), and a folder's
-contents. Anything else gets a badge with its type.
+contents. A ZIP file (also `.jar`, `.nupkg`, `.epub` and other ZIP-based files) shows what is
+inside, like a folder; nothing is unpacked, and only the list at the end of the file is read.
+
+For files Seek can't read itself (HEIC, RAW, PSD, TIFF, video, and whatever else has a
+thumbnail in Explorer), the pane shows **the thumbnail Windows makes**. Windows gets it from
+thumbnail handlers installed with other programs, so Seek asks for it in a short-lived helper
+process: a handler that crashes or hangs on a damaged file ends the helper, not Seek. Online-only
+OneDrive files are not asked for, since that would download them. Anything else gets a badge
+with its type.
 
 Quick Look shows the whole file:
 - Text and code files up to 1 MB.
@@ -371,7 +379,7 @@ Quick Look shows the whole file:
 - The text of OpenDocument (`.odt`, `.ods`, `.odp`) and RTF files.
 - The 97–2003 formats (`.doc`, `.xls`, `.ppt`): their text, tables, sheets and slides,
   without formatting or pictures.
-- A folder's contents with sizes.
+- A folder's contents with sizes, and the top level of a ZIP file the same way.
 
 The web view may only load the file you are looking at, nothing else on disk.
 
@@ -489,13 +497,15 @@ benchmark: `cargo run --release -p seek-core --example bench -- C:\Users\you`.
 | Settings (saved instantly) | `%APPDATA%\Seek\settings.toml` |
 | Open history | `%APPDATA%\Seek\history.json` |
 | Logo (a copy) | `%APPDATA%\Seek\custom-icon-….png` / `.ico` |
-| Index caches | `%LOCALAPPDATA%\SeekIndex\index.bin`, `content.bin`, `content.idx` (or the folder set in *Store index in*) |
+| Policy (optional, written by an administrator) | `%ProgramData%\Seek\policy.toml` |
+| Index caches | `%LOCALAPPDATA%\SeekIndex\index.bin`, `content.bin`, `content-<number>.idx` (or the folder set in *Store index in*) |
 | Update in progress | `Seek.exe.new` / `Seek.exe.old` next to `Seek.exe` (removed after the update) |
 | Log (each run, max 4 MB) | `%LOCALAPPDATA%\SeekIndex\seek.log` |
 
 Settings mirrors the design:
 - **Hotkey:** recorder, presets, and **double-tap Ctrl** through a low-level keyboard hook.
-- **Behaviour:** fuzzy matching, rank by recent use, preview pane, clear on close, start with Windows.
+- **Behaviour:** fuzzy matching, rank by recent use, preview pane, clear on close, ask before
+  running downloads, start with Windows.
 - **Updates & about:** the installed version, update status with *Check now* / *Update now*,
   automatic checks on or off, and who made Seek.
 - **Index:** folders to index, skip list (type an entry and press ↵, × removes one),
@@ -512,13 +522,42 @@ Skip-list entries:
 - `~/AppData/Local/Temp` skips that one folder.
 - `*.tmp` is a wildcard on names.
 
+A new install also skips `.ssh`, `.aws`, `id_rsa*`, `*.pem`, `*.pfx` and `*.kdbx`, so key
+stores don't show up in results. An existing skip list is left as it is.
+
+**Never read for search, whatever the settings:** `.env` files, files with `password`,
+`passwd`, `wachtwoord`, `secret` or `credential` in their name, and everything under `.ssh`,
+`.aws`, `.gnupg`, `.azure`, `.kube` and `.docker`. They are still found by name and still
+preview, but their words don't go into the document index, where a password would stay
+readable after the file is gone.
+
+#### Policy: settings fixed for every user
+
+For a roll-out to many PCs, an administrator can put `policy.toml` in `%ProgramData%\Seek`.
+A file an administrator wrote there can't be changed or removed by a normal user. Roll it out
+to every PC, even an empty one: where none exists, any user of that PC could create it. Every key is optional; what is named is fixed
+and shows as *Set by your administrator* in Settings, the rest stays the user's choice.
+
+```toml
+disable_updates = true       # IT rolls out new versions
+check_updates = false
+confirm_run = true           # always ask before running a downloaded program
+[index]
+contents = false             # never read inside documents
+hidden = false
+external = false             # never index other drives and shares
+skip = ["Finance", "*.pst"]  # always left out, on top of the user's own list
+```
+
+Seek reads it at start. A file it can't read as a policy is reported in the log and ignored.
+
 ### Known limits
 
 - **Old Office formats** (`.doc`, `.xls`, `.ppt`, Office 97–2003) are shown and searched as
   text and tables only, without formatting or pictures.
 - **Reading the NTFS Master File Table** (how *Everything* indexes a drive in about a second)
-  needs administrator rights, so Seek uses the directory walker. A small elevated helper
-  service would be the next step if first-run time on big drives matters.
+  needs administrator rights, so Seek uses the directory walker. An elevated helper service
+  was decided against: see [ROADMAP.md](ROADMAP.md).
 - **Other drives and network drives** are indexed only when *External and network drives* is on
   (off by default; Settings lists the drives it adds).
 - **Network shares** (mapped drives, `\\server\share` folders) are indexed by name only and
@@ -531,13 +570,16 @@ Skip-list entries:
 - **File names that aren't valid Unicode** (rare, unpaired UTF-16 surrogates) are stored
   approximately, so live updates can miss them until the next full scan.
 - **Duplicates** are matched by name and size, not by content.
-- **Very large indexes** (millions of entries) use several hundred MB. The planned reductions
-  are in [ROADMAP.md](ROADMAP.md).
+- **Very large indexes** (millions of entries) use a few hundred MB. Above 250,000 documents
+  Seek reads the most recently changed ones and finds the rest by name; Settings says how many.
+- **Shell thumbnails** show in the preview pane only, not in Quick Look, and only for file
+  types that have a thumbnail in Explorer on that PC.
+- **7z, RAR and ISO** files show no contents; only ZIP-based files do.
 
 ### What's next
 
 Planned work that is not built yet, with what it should save, is in [ROADMAP.md](ROADMAP.md).
-First up: less memory for indexes of millions of files.
+First up: a scan that needs less memory at its peak.
 
 ### Security: accepted risks
 

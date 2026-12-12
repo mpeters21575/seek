@@ -23,6 +23,37 @@ pub fn recycle(path: &str) -> io::Result<()> {
     imp::recycle(path)
 }
 
+/// File types that run code when opened.
+const RUNS_CODE: &[&str] =
+    &["exe", "msi", "msix", "appx", "com", "scr", "pif", "bat", "cmd", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "jar", "lnk", "url", "reg", "cpl", "msc"];
+
+/// Why opening `path` deserves a question first: it runs code *and* comes from
+/// outside this PC. A launcher makes starting the wrong file one keystroke, and
+/// "invoice.pdf.exe" in Downloads looks like any other result. Programs installed
+/// on a local disk are never questioned.
+pub fn run_warning(path: &str) -> Option<&'static str> {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase())?;
+    if !RUNS_CODE.contains(&ext.as_str()) {
+        return None;
+    }
+    if imp::from_internet(path) {
+        Some("This program was downloaded from the internet.")
+    } else if crate::drives::is_remote(path) {
+        Some("This program is on a network share.")
+    } else if dirs::download_dir().is_some_and(|d| crate::settings::starts_with_path(path, &d.to_string_lossy())) {
+        Some("This program is in your Downloads folder.")
+    } else {
+        None
+    }
+}
+
+/// Is this `Zone.Identifier` text the internet or the restricted zone?
+#[cfg_attr(not(windows), allow(dead_code))]
+fn internet_zone(text: &str) -> bool {
+    text.lines().filter_map(|l| l.trim().strip_prefix("ZoneId=")).any(|z| z.trim().parse::<u32>().is_ok_and(|z| z >= 3))
+}
+
 /// Paths for destructive actions come from the web view: only a full path to an
 /// item inside a folder (no drive root, no wildcards, which the Windows shell
 /// would expand).
@@ -92,6 +123,16 @@ mod imp {
 
     pub fn open(target: &str) -> io::Result<()> {
         shell_execute("open", target)
+    }
+
+    /// Browsers and mail programs mark what they save with a `Zone.Identifier`
+    /// stream; zone 3 and up is the internet. Capped: the stream is a few lines.
+    pub fn from_internet(path: &str) -> bool {
+        use std::io::Read;
+        let Ok(f) = std::fs::File::open(format!("{path}:Zone.Identifier")) else { return false };
+        let mut text = String::new();
+        let _ = f.take(4096).read_to_string(&mut text);
+        super::internet_zone(&text)
     }
 
     pub fn open_with(path: &str) -> io::Result<()> {
@@ -164,6 +205,10 @@ mod imp {
     pub fn open(target: &str) -> io::Result<()> {
         std::process::Command::new("open").arg(target).spawn().map(|_| ())
     }
+    /// Only Windows marks downloads in a way worth reading here.
+    pub fn from_internet(_path: &str) -> bool {
+        false
+    }
     pub fn reveal(path: &str) -> io::Result<()> {
         std::process::Command::new("open").arg("-R").arg(path).spawn().map(|_| ())
     }
@@ -191,6 +236,10 @@ mod imp {
             return std::process::Command::new("gio").args(["launch", target]).spawn().map(|_| ());
         }
         std::process::Command::new("xdg-open").arg(target).spawn().map(|_| ())
+    }
+    /// Only Windows marks downloads in a way worth reading here.
+    pub fn from_internet(_path: &str) -> bool {
+        false
     }
     pub fn reveal(path: &str) -> io::Result<()> {
         let dir = std::path::Path::new(path).parent().map(|p| p.to_path_buf()).unwrap_or_default();
@@ -221,6 +270,33 @@ mod tests {
         }
         let ok = if cfg!(windows) { "C:\\data\\a.txt" } else { "/tmp/a.txt" };
         assert!(check_item_path(ok).is_ok());
+    }
+
+    #[test]
+    fn only_programs_from_elsewhere_are_questioned() {
+        let d = tempfile::tempdir().unwrap();
+        let share = d.path().join("share").to_string_lossy().into_owned();
+        crate::drives::test_remote::add(&share);
+        let on_share = |n: &str| format!("{share}/{n}");
+        assert_eq!(run_warning(&on_share("setup.EXE")), Some("This program is on a network share."));
+        assert_eq!(run_warning(&on_share("invoice.pdf.scr")), Some("This program is on a network share."));
+        for harmless in ["report.pdf", "notes.txt", "exe", "archive.exe.zip", "no extension"] {
+            assert_eq!(run_warning(&on_share(harmless)), None, "{harmless}");
+        }
+        let local = d.path().join("local/tool.exe");
+        assert_eq!(run_warning(&local.to_string_lossy()), None, "a program on this PC");
+        if let Some(dl) = dirs::download_dir() {
+            assert_eq!(run_warning(&dl.join("x.msi").to_string_lossy()), Some("This program is in your Downloads folder."));
+        }
+    }
+
+    #[test]
+    fn zone_identifier() {
+        assert!(internet_zone("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.com/a.exe\r\n"));
+        assert!(internet_zone("ZoneId = 4".replace(" = ", "=").as_str()));
+        for not in ["", "[ZoneTransfer]\nZoneId=0\n", "ZoneId=2", "ZoneId=abc", "ZoneId=99999999999999999999", "\0\0ZoneId"] {
+            assert!(!internet_zone(not), "{not:?}");
+        }
     }
 
     #[test]

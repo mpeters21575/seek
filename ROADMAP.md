@@ -18,21 +18,23 @@ Measured on Linux with 1 million synthetic files: 98 MB steady, 192 MB at the pe
 full scan. Since 0.6.x (PR 15) network shares are no longer read or walked at every start, which
 removes most of the document list and the network load on that machine.
 
-1. **Write the document list straight to its file.** `Engine::spawn_content_build` now collects
-   every path into a `Vec<Doc>` and then writes `content.list`. Stream it instead.
-   Saves about 250 MB at the peak.
-2. **Memory-map the document index.** Load `content.idx` as a mapped file instead of reading it
-   onto the heap. The file is read-only between builds, so no copy is needed. Saves about
-   250 MB of private memory. Check on Windows how Task Manager counts mapped pages.
-3. **Smaller path lookup table.** `Index::lookup` is an `FxHashMap<u64, u32>`, which takes 16
-   bytes per slot plus control bytes, at about twice as many slots as entries. A
-   `hashbrown::HashTable<u32>` keyed on (parent id, name), with the hash computed again from
-   the entry, takes 4 bytes per slot. Saves about 100 MB at 4 million entries.
-4. **Scan without a string per entry.** `walk::RawEntry` holds a `String` for each name until
+Done after 0.6.2: the document list is bounded (at most 250,000 documents, the most recently
+changed first, chosen from 12 bytes per candidate instead of a path each), `content.idx` is
+mapped instead of read onto the heap, and the path lookup table holds ids only (4 bytes a slot
+instead of 16). Not yet measured on that machine.
+
+Left:
+
+1. **Scan without a string per entry.** `walk::RawEntry` holds a `String` for each name until
    `flatten`. Keep each folder's names in one buffer, or flatten into the new index as folders
    finish. This only affects the peak during a scan, so it comes last; it is also the most work.
 
-Expected after 1 to 3: about 300 MB steady instead of about 650 MB, and no peaks above 1 GB.
+2. **Check on Windows how Task Manager counts the mapped document index.** The pages belong
+   to the file cache and can be dropped, but they may still show in the working set.
 
-Also worth a look: `MAX_DOCS` (250,000) silently drops every document after the first 250,000
-in index order. Prefer recently modified documents, or say in Settings that the limit was reached.
+## Not planned
+
+**Reading the NTFS change journal (USN) instead of walking the disk at start.** It would cut a
+355 s first scan to seconds, but needs administrator rights or a service running as SYSTEM on
+every PC. Decided against (December 2026): for a roll-out to hundreds of PCs that service is a
+larger risk than the scan time it saves.
