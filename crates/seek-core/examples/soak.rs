@@ -8,9 +8,18 @@ use seek_core::settings::{Paths, Settings};
 use seek_core::Scope;
 use std::time::{Duration, Instant};
 
-fn rss_mb() -> f64 {
+fn status_mb(field: &str) -> f64 {
     let s = std::fs::read_to_string("/proc/self/status").unwrap();
-    s.lines().find(|l| l.starts_with("VmRSS")).unwrap().split_whitespace().nth(1).unwrap().parse::<f64>().unwrap() / 1024.0
+    s.lines().find(|l| l.starts_with(field)).unwrap().split_whitespace().nth(1).unwrap().parse::<f64>().unwrap() / 1024.0
+}
+
+fn rss_mb() -> f64 {
+    status_mb("VmRSS")
+}
+
+/// Memory that is Seek's own: without the pages of mapped files, which the OS can drop.
+fn private_mb() -> f64 {
+    status_mb("RssAnon")
 }
 
 #[global_allocator]
@@ -44,7 +53,9 @@ fn main() {
     while e.status().scanning || e.status().indexed == 0 {
         std::thread::sleep(Duration::from_millis(50));
     }
-    while e.status().content_building {
+    // The document reader starts a moment after the scan ends.
+    let wait = Instant::now();
+    while e.status().content_building || (e.status().content_docs == 0 && e.settings().index.contents && wait.elapsed() < Duration::from_secs(120)) {
         std::thread::sleep(Duration::from_millis(50));
     }
     println!("indexed {} in {:?}, docs {}, rss {:.1} MB", e.status().indexed, t.elapsed(), e.status().content_docs, rss_mb());
@@ -78,8 +89,9 @@ fn main() {
         std::thread::sleep(Duration::from_millis(400));
         lat.sort();
         println!(
-            "round {round}: rss {:.1} MB, engine says {} MB, indexed {}, p50 {} us, p99 {} us, max {} us",
+            "round {round}: rss {:.1} MB (private {:.1}), engine says {} MB, indexed {}, p50 {} us, p99 {} us, max {} us",
             rss_mb(),
+            private_mb(),
             e.status().memory_mb,
             e.status().indexed,
             lat[lat.len() / 2],

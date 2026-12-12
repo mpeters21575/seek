@@ -77,6 +77,10 @@ struct StateView {
     /// Starts at login (read from the OS start-up list, not from settings.toml).
     autostart: bool,
     version: &'static str,
+    /// Switches fixed by the administrator's policy.toml; the Settings window shows them as such.
+    locked: Vec<&'static str>,
+    /// Skip rules from the policy, which can't be removed.
+    locked_skip: Vec<String>,
 }
 
 fn state_view(engine: &Engine) -> StateView {
@@ -89,6 +93,8 @@ fn state_view(engine: &Engine) -> StateView {
         platform: std::env::consts::OS,
         autostart: autostart::is_enabled(),
         version: env!("CARGO_PKG_VERSION"),
+        locked: engine.policy().locked(),
+        locked_skip: engine.policy().skip().to_vec(),
     }
 }
 
@@ -433,13 +439,35 @@ fn serve_ql_file(app: &AppHandle, req: &tauri::http::Request<Vec<u8>>) -> tauri:
     }
 }
 
+/// Opens the item, or returns why it wants a yes first (a program from the internet
+/// or a share) without opening anything; call again with `confirmed` after the yes.
 #[tauri::command]
-async fn open_item(app: AppHandle, state: State<'_, AppState>, path: String, name: String, kind: Kind, reveal: bool) -> Result<(), String> {
+async fn open_item(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    name: String,
+    kind: Kind,
+    reveal: bool,
+    confirmed: Option<bool>,
+) -> Result<Option<&'static str>, String> {
     let engine = state.engine.clone();
-    tauri::async_runtime::spawn_blocking(move || engine.open(&path, &name, kind, reveal)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-    let h = app.clone();
-    let _ = app.run_on_main_thread(move || hide_launcher(&h));
-    Ok(())
+    let ask = !reveal && confirmed != Some(true);
+    // Decided here, not in the web view: nothing runs before the question is answered.
+    let warning = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(why) = ask.then(|| engine.run_warning(&path, kind)).flatten() {
+            return Ok(Some(why));
+        }
+        engine.open(&path, &name, kind, reveal).map(|_| None)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    if warning.is_none() {
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || hide_launcher(&h));
+    }
+    Ok(warning)
 }
 
 #[tauri::command]
@@ -847,6 +875,46 @@ async fn run_update(app: AppHandle) -> Result<(), String> {
 }
 
 const WORKER_FLAG: &str = "--content-worker";
+const THUMB_FLAG: &str = "--thumbnail";
+/// A thumbnail handler that takes longer than this on one file is stuck.
+const THUMB_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+/// More than the largest thumbnail (320 x 320 x 4 bytes plus a header).
+const THUMB_MAX_BYTES: u64 = 512 * 1024;
+
+/// Ask the Windows shell for a file's thumbnail in a child process (this same exe
+/// with [`THUMB_FLAG`]), which writes it to its standard output. The shell's
+/// thumbnail handlers are third-party code reading a file from anywhere: one that
+/// crashes or hangs ends the child, never Seek. Killed after [`THUMB_TIMEOUT`].
+fn thumbnailer(path: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let exe = std::env::current_exe().ok()?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(THUMB_FLAG).arg(path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        // Killing the child closes the pipe, which ends the read below.
+        let watchdog = s.spawn(move || {
+            let in_time = wait.recv_timeout(THUMB_TIMEOUT).is_ok();
+            if !in_time {
+                let _ = child.kill();
+            }
+            in_time && child.wait().is_ok_and(|status| status.success())
+        });
+        let mut bytes = Vec::new();
+        let read = out.by_ref().take(THUMB_MAX_BYTES).read_to_end(&mut bytes).is_ok();
+        drop(out);
+        let _ = done.send(());
+        (watchdog.join().unwrap_or(false) && read).then_some(bytes)
+    })
+}
 
 /// Read documents in a child process (this same exe with [`WORKER_FLAG`]), at
 /// below-normal priority and without a window. Killed if the build is cancelled.
@@ -955,6 +1023,12 @@ fn main() {
         let ok = seek_core::content::run_worker(args[2].as_ref(), args[3].as_ref(), args[4].as_ref());
         std::process::exit(if ok { 0 } else { 1 });
     }
+    if args.get(1).is_some_and(|a| a == THUMB_FLAG) && args.len() == 3 {
+        use std::io::Write;
+        let bmp = seek_core::thumb::shell_thumbnail(&args[2].to_string_lossy());
+        let ok = bmp.is_some_and(|b| std::io::stdout().write_all(&b).is_ok());
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     init_log();
     // Malformed PDFs make the PDF parser panic; those are caught and skipped, so keep the
     // log quiet about them. Every other panic is still reported.
@@ -998,6 +1072,10 @@ fn main() {
             let engine = Engine::new(Paths::detect());
             let handle = app.handle().clone();
             engine.set_content_worker(Arc::new(content_worker));
+            // Only Windows has shell thumbnails; elsewhere the helper would never have one.
+            if cfg!(windows) {
+                engine.set_thumbnailer(Arc::new(thumbnailer));
+            }
             engine.on_status(move |s| {
                 let _ = handle.emit("seek://status", s);
             });
