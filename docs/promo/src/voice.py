@@ -10,11 +10,13 @@ LINES = [
     (12.7, "Duplicates fold into one row, with every copy in view."),
     (16.7, "Press space for a full preview. Word, Excel, PowerPoint. No Office needed."),
     (21.5, "Even the old Office files from the nineties."),
-    (25.1, "Hidden files are marked, so nothing surprises you."),
-    (28.7, "Downloaded a program? Seek asks before it runs."),
-    (32.6, "Seek shows what it's indexing, and updates itself in one click."),
-    (36.9, "Dark, light, or follow Windows. Your colours, your logo."),
-    (41.2, "Seek. Free, open source, and nothing leaves your PC."),
+    (25.0, "Tab through files, folders, apps and recent. Add dot P D F, and only PDFs are left."),
+    (29.8, "Hidden files are marked, so nothing surprises you."),
+    (32.9, "Downloaded a program? Seek asks before it runs. Your passwords and keys are never read."),
+    (36.9, "Every setting explains itself, and IT can lock them for the whole company."),
+    (41.8, "Seek shows what it's indexing, and updates itself in one click."),
+    (46.1, "Dark, light, or follow Windows. Your colours, your logo."),
+    (50.4, "Seek. Free, open source, and nothing leaves your PC."),
 ]
 out = []
 for i, (t, text) in enumerate(LINES):
