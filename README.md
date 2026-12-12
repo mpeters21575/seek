@@ -36,7 +36,7 @@
 
 *Press Ctrl + Space anywhere, type three letters, and the file is there. Files, folders, apps and the text inside your documents, in milliseconds.*
 
-<sub>&#9654; The 38-second film, with sound:</sub>
+<sub>&#9654; The one-minute film, with sound:</sub>
 
 https://github.com/user-attachments/assets/41607ebe-ede8-422e-a77f-864719df5131
 
@@ -54,8 +54,10 @@ formats, whole documents and not just their names. That includes the old 97–20
 and pictures, without Office installed.
 
 Files with the same name and size fold into one row with a **3 copies** badge and every
-location listed. `finance inv` searches the folder path too, `invoice .pdf` keeps only
-PDFs, `docs/rep` searches inside matching folders. A file watcher applies changes in about
+location listed. Every word you type becomes a pill: `finance inv` searches the folder path
+too, `.pdf` keeps only PDFs, `-backup` leaves out anything with "backup" in its name or
+folder, `docs/rep` searches inside matching folders, and `/^IMG_\d+\.jpg$/` is a regular
+expression. Each Git repository is one result, with its branch, remote and commit graph. A file watcher applies changes in about
 250 ms, and the header says when the index is being built or brought up to date. Drag the
 window's edge to make it as large as you like. Dark, light or follow-system theme, any accent
 colour, three densities, your own logo and company name, and every setting explains itself
@@ -72,13 +74,26 @@ click it, is the only internet traffic Seek has; the automatic check has a switc
 
 ## A look around
 
-*Eight rooms of the same small app, as it looks in 0.7.0. All screenshots use the built-in sample data.*
+*Ten rooms of the same small app, as it looks now. All screenshots use the built-in sample data.*
 
 <p align="center">
   <img src="docs/screenshots/quick-look.jpg" alt="Quick Look showing a Word document with its headings, table and bullets">
 </p>
 
 <sub><b>QUICK LOOK.</b> Move to a result and press Space. A Word document, laid out by Seek itself: headings, a table, bullets.</sub>
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/screenshots/pills.jpg" alt="Search box with two pills: Contains inv and Exclude backup"><br>
+<sub><b>WORDS AS PILLS.</b> Each word is a pill. Switch it from <i>Contains</i> to <i>Exclude</i>, or remove it with ×.</sub>
+</td>
+<td width="50%" valign="top">
+<img src="docs/screenshots/git.jpg" alt="Quick Look of a Git repository: branch, remote, commit count and a commit graph with branches and tags"><br>
+<sub><b>REPOSITORIES.</b> One result per Git repository. Space shows its history as a graph.</sub>
+</td>
+</tr>
+</table>
 
 <p align="center">
   <img src="docs/screenshots/status.jpg" alt="Launcher header showing &quot;Indexing... 128,442 items&quot; and an &quot;Update to Seek 0.7.0&quot; button">

@@ -1,5 +1,5 @@
 // Retakes the README screenshots from the browser preview of the UI (sample data in ui/mock.js).
-// Run from anywhere: node docs/screenshots/make_screenshots.js [search,status,quick,legacy,actions,light,settings,run,hidden]
+// Run from anywhere: node docs/screenshots/make_screenshots.js [search,status,quick,legacy,actions,light,settings,run,hidden,pills,git]
 // Uses docs/promo/src/stagehook.js for the 1998 spreadsheet; needs Playwright with Chromium.
 const {chromium}=require('playwright');
 const path=require('path');
@@ -20,7 +20,9 @@ const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
  if(run('legacy')){const p=await page('index.html');await type(p,'budget 1998');await p.keyboard.press('ArrowDown');await p.keyboard.press('ArrowUp');await wait(200);await p.keyboard.press('Space');await wait(800);await p.screenshot({path:OUT('old-office.jpg'),type:'jpeg',quality:90});}
  if(run('actions')){const p=await page('index.html');await type(p,'in');await p.keyboard.press('Control+g');await p.keyboard.press('Control+g');await wait(300);await p.keyboard.press('ArrowDown');await p.keyboard.press('ArrowDown');await wait(300);await p.keyboard.press('Shift+F10');await wait(400);await p.screenshot({path:OUT('actions.jpg'),type:'jpeg',quality:90});}
  if(run('light')){const p=await page('index.html');await p.evaluate(()=>document.documentElement.dataset.theme='light');await type(p,'invoice');await p.screenshot({path:OUT('light.jpg'),type:'jpeg',quality:90});}
- if(run('settings')){const p=await page('settings.html',{w:1280,h:820});await wait(300);const i=await p.$$('.info');let pick=null;for(const e of i){const t=await e.getAttribute('data-tip');if(/network/i.test(t||'')){pick=e;}}if(pick){await pick.hover();await wait(300);}await p.screenshot({path:OUT('settings.jpg'),type:'jpeg',quality:90});}
+ if(run('settings')){const p=await page('settings.html',{w:1280,h:920});await wait(300);const i=await p.$$('.info');let pick=null;for(const e of i){const t=await e.getAttribute('data-tip');if(/network/i.test(t||'')){pick=e;}}if(pick){await pick.hover();await wait(300);}await p.screenshot({path:OUT('settings.jpg'),type:'jpeg',quality:90});}
  if(run('run')){const p=await page('index.html');await type(p,'setup');await p.keyboard.press('ArrowDown');await p.keyboard.press('ArrowUp');await wait(200);await p.keyboard.press('Enter');await wait(500);await p.screenshot({path:OUT('run.jpg'),type:'jpeg',quality:90});}
  if(run('hidden')){const p=await page('index.html');await type(p,'invoic');await p.screenshot({path:OUT('hidden.jpg'),type:'jpeg',quality:90});}
+ if(run('pills')){const p=await page('index.html');await type(p,'inv backup ');await p.evaluate(()=>{const s=document.querySelectorAll('.qw select')[1];s.value='Exclude';s.dispatchEvent(new Event('change'));});await wait(500);await p.screenshot({path:OUT('pills.jpg'),type:'jpeg',quality:90});}
+ if(run('git')){const p=await page('index.html');await type(p,'.git');await p.keyboard.press('ArrowDown');await p.keyboard.press('ArrowUp');await wait(200);await p.keyboard.press('Space');await wait(800);await p.screenshot({path:OUT('git.jpg'),type:'jpeg',quality:90});}
  await b.close();})();
