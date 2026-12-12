@@ -12,4 +12,5 @@
   voice `af_heart`).
 
 Timeline: search box 0–3.5 s, logo 3.4, hotkey 5.3, typing 7.9, duplicates 12.6,
-Quick Look 16.6, old Office files 21.4, indexer and update 24.9, themes 29.2, end card 33.0.
+Quick Look 16.6, old Office files 21.4, hidden files 24.9, run question 28.5, indexer and update
+32.5, themes 36.8, end card 40.6. The 0.7.0 scenes sit in a gap in `stage.html` (`CUT`, `GAP`).

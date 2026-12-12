@@ -72,7 +72,7 @@ click it, is the only internet traffic Seek has; the automatic check has a switc
 
 ## A look around
 
-*Six rooms of the same small app, as it looks in 0.6.1. All screenshots use the built-in sample data.*
+*Eight rooms of the same small app, as it looks in 0.7.0. All screenshots use the built-in sample data.*
 
 <p align="center">
   <img src="docs/screenshots/quick-look.jpg" alt="Quick Look showing a Word document with its headings, table and bullets">
@@ -99,6 +99,19 @@ click it, is the only internet traffic Seek has; the automatic check has a switc
 </tr>
 </table>
 
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/screenshots/run.jpg" alt="A question &quot;Run SetupTool.exe? This program is in your Downloads folder.&quot; with Cancel focused and a Run button"><br>
+<sub><b>THINK TWICE.</b> A program from the internet, a network share or Downloads asks before it runs. Cancel has the focus, so a second Enter is not a yes.</sub>
+</td>
+<td width="50%" valign="top">
+<img src="docs/screenshots/hidden.jpg" alt="Results for &quot;invoic&quot; with two hidden entries marked by a dashed icon and a Hidden label"><br>
+<sub><b>IN PLAIN SIGHT.</b> With hidden files included, they get a dashed icon and a <i>Hidden</i> label.</sub>
+</td>
+</tr>
+</table>
+
 <p align="center">
   <img src="docs/screenshots/light.jpg" alt="Light theme: &quot;invoice&quot; with a duplicate set expanded">
 </p>
@@ -109,7 +122,7 @@ click it, is the only internet traffic Seek has; the automatic check has a switc
   <img src="docs/screenshots/settings.jpg" alt="Settings: hotkey, behaviour, what to index, look and feel, branding">
 </p>
 
-<sub><b>SETTINGS.</b> Hotkey, behaviour, what to index, look and feel, and your own branding, saved the moment you change them. Every option has an (i) that explains it.</sub>
+<sub><b>SETTINGS.</b> Hotkey, behaviour, what to index, look and feel, your own branding, and updates, saved the moment you change them. Every option has an (i) that explains it.</sub>
 
 <sub>To see the sample data yourself, open <code>crates/seek-app/ui/index.html</code> in a browser.</sub>
 

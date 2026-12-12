@@ -1,6 +1,6 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
-const FPS = 30, DUR = +(process.env.DUR || 37.9), OUT = 'frames';
+const FPS = 30, DUR = +(process.env.DUR || 45.5), OUT = 'frames';
 const ONLY = process.env.ONLY ? process.env.ONLY.split(',').map(Number) : null; // preview: only these times
 fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT);
 const sfx = [];
@@ -32,8 +32,10 @@ const sfx = [];
     [12.6, 16.2, 'Duplicates? | *Folded.*'],
     [16.6, 21.2, '*Space* = | Quick Look'],
     [21.4, 24.4, 'Even the *old* | Office files.'],
-    [24.9, 28.6, 'Always *up* *to* *date.*'],
-    [29.2, 32.7, 'Make it *yours.*'],
+    [25.0, 28.2, 'Hidden files? | *Marked.*'],
+    [28.6, 32.1, 'A download? | Seek *asks* *first.*'],
+    [32.5, 36.2, 'Always *up* *to* *date.*'],
+    [36.8, 40.3, 'Make it *yours.*'],
   ]; });
   const key = async (k, t, sound = 'click') => { await p.keyboard.press(k); if (sound) sfx.push([t, sound]); };
   const typeAt = (s, t0, d) => [...s].map((ch, i) => [t0 + i * d, () => key(ch, t0 + i * d)]);
@@ -47,22 +49,34 @@ const sfx = [];
       const r = await fr.main.evaluate(() => { const e = document.querySelector('.dup'); if (!e) return null; const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; });
       if (r) await p.evaluate((r) => Object.assign(document.getElementById('ring').style, { left: r[0] - 8 + 'px', top: r[1] - 8 + 'px', width: r[2] + 16 + 'px', height: r[3] + 16 + 'px' }), r);
     }],
-    [16.7, async () => { await refocus(); await p.keyboard.press('Control+A'); await p.keyboard.press('Backspace'); }],
+    [16.7, async () => { await refocus(); await p.keyboard.press('ControlOrMeta+A'); await p.keyboard.press('Backspace'); }],
     ...typeAt('template', 16.8, .075),
     [18.0, () => key('Space', 18.0, 'space')],
     [20.6, () => key('Escape', 20.6, null)],
-    [20.7, async () => { await refocus(); await p.keyboard.press('Control+A'); await p.keyboard.press('Backspace'); }],
+    [20.7, async () => { await refocus(); await p.keyboard.press('ControlOrMeta+A'); await p.keyboard.press('Backspace'); }],
     ...typeAt('budget', 20.8, .07),
     [21.4, () => key('Space', 21.4, 'space')],
     [24.6, () => key('Escape', 24.6, null)],
-    [24.7, async () => { await refocus(); await p.keyboard.press('Control+A'); await p.keyboard.press('Backspace'); await p.keyboard.type('inv'); }],
-    ...[[25.3, true, 412803], [25.6, true, 413120], [25.9, true, 413544], [26.2, true, 413961], [26.5, false, 414017]].map(([t, scanning, indexed]) => [t, emit('seek://status', { indexed, scanning, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~'], drives: [] })]),
-    [26.8, emit('seek://update', { version: '0.7.0', url: '#', canInstall: true })],
-    [27.4, async () => { await fr.main.evaluate(() => document.getElementById('update').click()); sfx.push([27.4, 'click']); }],
-    ...[[27.6, 20], [27.85, 40], [28.1, 60], [28.3, 80], [28.5, 100]].map(([t, v]) => [t, emit('seek://update-progress', v)]),
-    [30.0, theme({ accent: '#8fc3ff', name: 'sky' })],
-    [30.7, theme({ theme: 'light' })],
-    [31.4, theme({ accent: '#7fd6a8', name: 'mint' })],
+    [24.9, async () => { await refocus(); await p.keyboard.press('ControlOrMeta+A'); await p.keyboard.press('Backspace'); }],
+    ...typeAt('invoic', 25.0, .07),
+    [25.9, async () => { // ring around the first Hidden label
+      const r = await fr.main.evaluate(() => { const e = document.querySelector('.hid'); if (!e) return null; const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; });
+      if (r) await p.evaluate((r) => Object.assign(document.getElementById('ring').style, { left: r[0] - 8 + 'px', top: r[1] - 8 + 'px', width: r[2] + 16 + 'px', height: r[3] + 16 + 'px' }), r);
+    }],
+    [28.5, async () => { await refocus(); await p.keyboard.press('ControlOrMeta+A'); await p.keyboard.press('Backspace'); }],
+    ...typeAt('setup', 28.6, .08),
+    [29.3, () => key('ArrowDown', 29.3, null)],
+    [29.35, () => key('ArrowUp', 29.35, null)],
+    [29.7, () => key('Enter', 29.7, 'space')],
+    [32.1, () => key('Escape', 32.1, null)],
+    [32.3, async () => { await refocus(); await p.keyboard.press('ControlOrMeta+A'); await p.keyboard.press('Backspace'); await p.keyboard.type('inv'); }],
+    ...[[32.9, true, 412803], [33.2, true, 413120], [33.5, true, 413544], [33.8, true, 413961], [34.1, false, 414017]].map(([t, scanning, indexed]) => [t, emit('seek://status', { indexed, scanning, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~'], drives: [] })]),
+    [34.4, emit('seek://update', { version: '0.7.0', url: '#', canInstall: true })],
+    [35.0, async () => { await fr.main.evaluate(() => document.getElementById('update').click()); sfx.push([35.0, 'click']); }],
+    ...[[35.2, 20], [35.5, 40], [35.7, 60], [35.9, 80], [36.1, 100]].map(([t, v]) => [t, emit('seek://update-progress', v)]),
+    [37.6, theme({ accent: '#8fc3ff', name: 'sky' })],
+    [38.3, theme({ theme: 'light' })],
+    [39.0, theme({ accent: '#7fd6a8', name: 'mint' })],
   ].sort((a, c) => a[0] - c[0]);
   const N = Math.round(DUR * FPS);
   let ai = 0;
