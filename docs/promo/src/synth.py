@@ -2,13 +2,13 @@ import json, wave, sys
 import numpy as np
 
 SR = 48000
-DUR = float(sys.argv[1]) if len(sys.argv) > 1 else 37.9
+DUR = float(sys.argv[1]) if len(sys.argv) > 1 else 45.5
 N = int(SR * DUR)
 rng = np.random.default_rng(3)
 BPM = 112
 BEAT = 60 / BPM
 START = 3.4            # the drop: logo reveal
-END_HIT = 33.3         # end card impact
+END_HIT = 40.9         # end card impact
 
 
 def t_axis(n):
