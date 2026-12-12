@@ -12,6 +12,9 @@
     { name: 'Invoice-2026-11.pdf', dir: '~/Documents/Finance/2026', kind: 'file', ext: 'PDF', size: '214 KB', mod: 'Today, 09:12' },
     { name: 'invoices', dir: '~/Documents/Finance', kind: 'folder', ext: '', size: '48 items', mod: 'Yesterday' },
     { name: 'Inventory.xlsx', dir: '~/Work/Shop/stock', kind: 'file', ext: 'XLSX', size: '1.2 MB', mod: '3 Dec 2026' },
+    // Hidden entries, as returned when "Include hidden files" is on.
+    { name: '.invoices.db', dir: '~/Documents/Finance', kind: 'file', ext: 'DB', size: '2.4 MB', mod: 'Today, 08:47', hidden: true },
+    { name: '.invoice-drafts', dir: '~/Documents/Finance', kind: 'folder', ext: '', size: '6 items', mod: '2 Dec 2026', hidden: true },
     { name: 'invite-list.md', dir: '~/Notes/party', kind: 'file', ext: 'MD', size: '3 KB', mod: '28 Nov 2026' },
     { name: 'Invoice template.docx', dir: '~/Templates', kind: 'file', ext: 'DOCX', size: '88 KB', mod: '12 Oct 2026' },
     { name: 'InvoiceService.cs', dir: '~/RiderProjects/billing/src/Services', kind: 'file', ext: 'CS', size: '9 KB', mod: '2 Dec 2026' },
@@ -78,7 +81,7 @@
         const copiesOf = new Map([...groups.values()].filter((g) => g.length > 1).map((g) => [g[0], g.map((c) => ({ path: c.path, dir: c.dir, modified: c.mod }))]));
         const hits = [...groups.values()].map((g) => g[0]).map((it) => {
           const at = q ? it.name.toLowerCase().indexOf(q) : -1;
-          return { path: it.path, name: it.name, dir: it.dir, kind: it.kind, ext: it.ext, hl: at >= 0 ? [[at, at + q.length]] : [], content: false, size: it.kind === 'file' ? it.bytes : 0, ...(copiesOf.has(it) ? { copies: copiesOf.get(it) } : {}) };
+          return { path: it.path, name: it.name, dir: it.dir, kind: it.kind, ext: it.ext, hl: at >= 0 ? [[at, at + q.length]] : [], content: false, size: it.kind === 'file' ? it.bytes : 0, ...(copiesOf.has(it) ? { copies: copiesOf.get(it) } : {}), ...(it.hidden ? { hidden: true } : {}) };
         });
         return { total: hits.length, hits, dup_sets: copiesOf.size, micros: 900 };
       }

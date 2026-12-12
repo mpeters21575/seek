@@ -279,7 +279,7 @@
   function rowEl(h, i) {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'row' + (i === sel ? ' on' : '');
+    b.className = 'row' + (i === sel ? ' on' : '') + (h.hidden ? ' is-hidden' : '');
     b.tabIndex = -1;
     b.dataset.i = i;
     b.setAttribute('role', 'option');
@@ -297,6 +297,12 @@
       dup.append(copyIcon(), `${h.copies.length} copies`);
       dup.title = `${h.copies.length} files with this name and size`;
       b.appendChild(dup);
+    }
+    if (h.hidden) {
+      const hid = span('hid');
+      hid.append(window.SeekIcons.icon('eye-slash'), 'Hidden');
+      hid.title = 'A hidden file or folder';
+      b.appendChild(hid);
     }
     b.append(span('ext', h.ext));
     return b;

@@ -46,7 +46,8 @@ add('lnk url appref-ms webloc', 'link', 'app')
 add('ttf otf woff woff2 fon', 'text-aa', 'font')
 add('pem crt cer key pfx p12 pub asc gpg kdbx', 'key', 'data')
 add('dll sys so dylib bin dat', 'cube', 'data')
-icons = sorted({v[0] for v in M.values()} | {'file', 'folder-simple', 'app-window'})
+# eye-slash: the "Hidden" pill in the launcher.
+icons = sorted({v[0] for v in M.values()} | {'file', 'folder-simple', 'app-window', 'eye-slash'})
 syms = []
 for n in icons:
     svg = open(f'{src}/{n}.svg').read()
@@ -92,14 +93,15 @@ js = f"""// File-type icons: Phosphor Icons (regular weight, MIT licence, https:
     const hit = BY_EXT[extOf(name || '')];
     return hit ? {{ icon: hit[0], family: hit[1] }} : {{ icon: 'file', family: 'other' }};
   }}
-  // A fresh <svg> for this item (cloned from a per-icon template).
-  function svgFor(kind, name) {{
-    const {{ icon }} = lookup(kind, name);
-    let t = cache.get(icon);
-    if (!t) cache.set(icon, (t = build(icon)));
+  // A fresh <svg> for a sprite icon by name (cloned from a per-icon template).
+  function icon(name) {{
+    let t = cache.get(name);
+    if (!t) cache.set(name, (t = build(name)));
     return t.cloneNode(true);
   }}
-  window.SeekIcons = {{ lookup, svgFor }};
+  // A fresh <svg> for this item.
+  const svgFor = (kind, name) => icon(lookup(kind, name).icon);
+  window.SeekIcons = {{ lookup, svgFor, icon }};
 }})();
 """
 open(out, 'w').write(js)
