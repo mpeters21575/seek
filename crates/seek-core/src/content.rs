@@ -126,6 +126,19 @@ const MAX_DOC_BYTES: u64 = 40 * 1024 * 1024;
 /// Distinct words kept per document: enough for whole books (a 300-page novel has
 /// ~15k), while a pathological file (a log of random IDs) can't bloat the index.
 const MAX_TOKENS_PER_DOC: usize = 60_000;
+/// Code, logs and data files (CSV, JSON…) keep the old limit: a folder of ID-filled
+/// exports would otherwise add up to 60,000 words each to the index in memory.
+const MAX_TOKENS_PER_DATA_FILE: usize = 3_000;
+const PROSE_EXTS: &[&str] = &["txt", "md", "markdown", "rst", "org", "adoc", "tex"];
+
+/// Distinct words to keep for a file with this (lowercase) extension.
+fn token_cap(ext_lower: &str) -> usize {
+    if TEXT_EXTS.contains(&ext_lower) && !PROSE_EXTS.contains(&ext_lower) {
+        MAX_TOKENS_PER_DATA_FILE
+    } else {
+        MAX_TOKENS_PER_DOC
+    }
+}
 const MAX_DOCS: usize = 250_000;
 const MAX_TOKENS_PER_TERM: usize = 512;
 const MIN_TOKEN: usize = 3;
@@ -1423,8 +1436,10 @@ fn build_with<T>(files: Vec<Doc>, cache: &Path, cancel: &AtomicBool, progress: &
                     // Files with no text (scanned PDFs) or that fail to parse are kept with an
                     // empty word list, so they are not parsed again until they change.
                     let mut toks = Vec::new();
-                    if let Some(text) = path.extension().and_then(|e| extract(path, &e.to_string_lossy().to_lowercase())) {
+                    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    if let Some(text) = extract(path, &ext) {
                         tokenize(&text, &mut toks);
+                        toks.truncate(token_cap(&ext));
                     }
                     (d, Got::Read(toks))
                 })
@@ -1693,6 +1708,15 @@ mod tests {
         }
         assert!(!t.contains(&"42".to_string()));
         assert_eq!(t.iter().filter(|w| *w == "invoice").count(), 1);
+    }
+
+    #[test]
+    fn data_files_keep_the_small_word_limit() {
+        assert_eq!(token_cap("csv"), MAX_TOKENS_PER_DATA_FILE);
+        assert_eq!(token_cap("log"), MAX_TOKENS_PER_DATA_FILE);
+        assert_eq!(token_cap("md"), MAX_TOKENS_PER_DOC);
+        assert_eq!(token_cap("pdf"), MAX_TOKENS_PER_DOC);
+        assert_eq!(token_cap("docx"), MAX_TOKENS_PER_DOC);
     }
 
     #[test]
