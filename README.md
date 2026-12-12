@@ -72,7 +72,7 @@ click it, is the only internet traffic Seek has; the automatic check has a switc
 
 ## A look around
 
-*Six rooms of the same small app, as it looks in 0.6.1. All screenshots use the built-in sample data.*
+*Eight rooms of the same small app, as it looks in 0.7.0. All screenshots use the built-in sample data.*
 
 <p align="center">
   <img src="docs/screenshots/quick-look.jpg" alt="Quick Look showing a Word document with its headings, table and bullets">
@@ -99,6 +99,19 @@ click it, is the only internet traffic Seek has; the automatic check has a switc
 </tr>
 </table>
 
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/screenshots/run.jpg" alt="A question &quot;Run SetupTool.exe? This program is in your Downloads folder.&quot; with Cancel focused and a Run button"><br>
+<sub><b>THINK TWICE.</b> A program from the internet, a network share or Downloads asks before it runs. Cancel has the focus, so a second Enter is not a yes.</sub>
+</td>
+<td width="50%" valign="top">
+<img src="docs/screenshots/hidden.jpg" alt="Results for &quot;invoic&quot; with two hidden entries marked by a dashed icon and a Hidden label"><br>
+<sub><b>IN PLAIN SIGHT.</b> With hidden files included, they get a dashed icon and a <i>Hidden</i> label.</sub>
+</td>
+</tr>
+</table>
+
 <p align="center">
   <img src="docs/screenshots/light.jpg" alt="Light theme: &quot;invoice&quot; with a duplicate set expanded">
 </p>
@@ -109,7 +122,7 @@ click it, is the only internet traffic Seek has; the automatic check has a switc
   <img src="docs/screenshots/settings.jpg" alt="Settings: hotkey, behaviour, what to index, look and feel, branding">
 </p>
 
-<sub><b>SETTINGS.</b> Hotkey, behaviour, what to index, look and feel, and your own branding, saved the moment you change them. Every option has an (i) that explains it.</sub>
+<sub><b>SETTINGS.</b> Hotkey, behaviour, what to index, look and feel, your own branding, and updates, saved the moment you change them. Every option has an (i) that explains it.</sub>
 
 <sub>To see the sample data yourself, open <code>crates/seek-app/ui/index.html</code> in a browser.</sub>
 
@@ -400,7 +413,7 @@ Grouping by size puts the largest files first; folder and type groups are ordere
 
 #### Installer (recommended)
 
-Download `Seek_0.6.2_x64-setup.exe` (from the GitHub release, or `dist/` after a build) and run it.
+Download `Seek_0.7.0_x64-setup.exe` (from the GitHub release, or `dist/` after a build) and run it.
 
 - It installs for your user only, with no admin rights, to `%LOCALAPPDATA%\Seek`.
 - **Upgrading:** run the new installer over an existing Seek. It closes Seek, replaces the
@@ -415,8 +428,27 @@ Download `Seek_0.6.2_x64-setup.exe` (from the GitHub release, or `dist/` after a
 - Uninstall from *Settings → Apps*. Tick *Delete the application data* to also remove
   settings, history and the index caches.
 
-The installer is unsigned, so Windows shows *Unknown publisher* and SmartScreen warns on
-first run: choose *More info → Run anyway*. Only a code-signing certificate removes this.
+Until releases are code-signed, Windows shows *Unknown publisher* and SmartScreen warns on
+first run: choose *More info → Run anyway*. Signing is applied for with SignPath Foundation;
+see the code signing policy below.
+
+#### Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org). Signed files show *SignPath Foundation* as the
+publisher.
+
+- Authors and committers: [mpeters21575](https://github.com/mpeters21575)
+- Reviewers: every pull request from outside the team is reviewed by a committer before it is merged.
+- Approvers: [mpeters21575](https://github.com/mpeters21575) approves every signing request.
+
+Only `Seek.exe` and the installer built by GitHub Actions from this repository's tags are
+signed (`.github/workflows/release.yml`, setup in [docs/signing.md](docs/signing.md)).
+
+**Privacy.** Seek sends nothing about you, your files or your searches. Its only network
+traffic is asking GitHub for the latest release and downloading an update when you click it;
+GitHub sees your IP address, as with any visit. The automatic check is switched off with
+*Check automatically* in Settings, or for a whole PC with `policy.toml`.
 
 #### Updates
 
@@ -464,7 +496,7 @@ and run `Seek.exe`. For auto-start, put a shortcut with the argument `--hidden` 
 brew install rustup mingw-w64 nsis
 rustup target add x86_64-pc-windows-gnu
 cargo install tauri-cli --version "^2"
-./scripts/build-windows.sh      # → dist/Seek_0.6.2_x64-setup.exe + dist/Seek-windows-x64.zip
+./scripts/build-windows.sh      # → dist/Seek_0.7.0_x64-setup.exe + dist/Seek-windows-x64.zip
 ```
 
 The script sets a UTF-8 locale: Homebrew's `makensis` crashes (`std::bad_alloc`) without one.
@@ -476,7 +508,7 @@ winget install Rustlang.Rustup
 winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
 cargo install tauri-cli --version "^2"
 cd crates\seek-app
-cargo tauri build          # → target\release\bundle\nsis\Seek_0.6.2_x64-setup.exe
+cargo tauri build          # → target\release\bundle\nsis\Seek_0.7.0_x64-setup.exe
 ```
 
 The MSVC build links the WebView2 loader statically, so it needs no DLL.

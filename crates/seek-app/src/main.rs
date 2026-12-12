@@ -781,7 +781,7 @@ async fn open_link(app: AppHandle, which: String) -> Result<(), String> {
     let url = match which.as_str() {
         "author" => "https://github.com/mpeters21575".to_string(),
         "project" => "https://github.com/mpeters21575/seek".to_string(),
-        "releases" => app.state::<AppState>().update.lock().as_ref().map_or_else(|| "https://github.com/mpeters21575/seek/releases".to_string(), |a| a.url.clone()),
+        "releases" => app.state::<AppState>().update.lock().as_ref().map_or_else(|| update::RELEASES.to_string(), |a| a.url.clone()),
         _ => return Err("unknown link".into()),
     };
     tauri::async_runtime::spawn_blocking(move || seek_core::actions::open(&url)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
@@ -879,6 +879,9 @@ async fn run_update(app: AppHandle) -> Result<(), String> {
 }
 
 const WORKER_FLAG: &str = "--content-worker";
+/// One document taking longer than this means the reader is stuck (the largest
+/// documents it reads take well under a minute).
+const WORKER_STALL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 const THUMB_FLAG: &str = "--thumbnail";
 /// A thumbnail handler that takes longer than this on one file is stuck.
 const THUMB_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
@@ -938,7 +941,22 @@ fn content_worker(list: &std::path::Path, cache: &std::path::Path, out: &std::pa
         log::error!("could not start the document reader process");
         return false;
     };
+    // The reader notes every document it starts and finishes: no note for this long
+    // while a document is open means it is stuck on that document.
+    let log = seek_core::content::reading_log(list);
+    let (mut last_len, mut last_change) = (0, std::time::Instant::now());
     loop {
+        let len = std::fs::metadata(&log).map_or(0, |m| m.len());
+        if len != last_len {
+            (last_len, last_change) = (len, std::time::Instant::now());
+        }
+        let stuck = last_change.elapsed() > WORKER_STALL && {
+            last_change = std::time::Instant::now(); // building the index from the cache: look again later
+            !seek_core::content::unfinished(&log).is_empty()
+        };
+        if stuck {
+            log::error!("document reader process made no progress for {WORKER_STALL:?}; stopping it");
+        }
         match child.try_wait() {
             Ok(Some(status)) => {
                 if !status.success() {
@@ -946,7 +964,7 @@ fn content_worker(list: &std::path::Path, cache: &std::path::Path, out: &std::pa
                 }
                 return status.success();
             }
-            Ok(None) if !cancel.load(Ordering::SeqCst) => std::thread::sleep(std::time::Duration::from_millis(200)),
+            Ok(None) if !stuck && !cancel.load(Ordering::SeqCst) => std::thread::sleep(std::time::Duration::from_millis(200)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();

@@ -21,6 +21,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const LATEST: &str = "https://api.github.com/repos/mpeters21575/seek/releases/latest";
+/// Release pages are opened with the shell; only these may come from the API reply,
+/// which the signature check assumes could be forged.
+pub const RELEASES: &str = "https://github.com/mpeters21575/seek/releases";
 /// Release asset holding the bare program (published by `.github/workflows/release.yml`).
 pub const ASSET: &str = "Seek.exe";
 /// Command-line flag for the new version: wait for this process id to exit first.
@@ -110,7 +113,7 @@ pub fn check() -> Result<Option<Available>, String> {
 }
 
 fn newer(r: Release, now: &semver::Version) -> Option<Available> {
-    if r.draft || r.prerelease {
+    if r.draft || r.prerelease || !r.html_url.starts_with(&format!("{RELEASES}/")) {
         return None;
     }
     let v = semver::Version::parse(r.tag_name.trim_start_matches('v')).ok()?;
@@ -332,7 +335,7 @@ mod tests {
     fn release(tag: &str, assets: &[&str]) -> Release {
         Release {
             tag_name: tag.into(),
-            html_url: "https://example.invalid/r".into(),
+            html_url: format!("{RELEASES}/tag/{tag}"),
             draft: false,
             prerelease: false,
             assets: assets
@@ -361,6 +364,12 @@ mod tests {
         let mut draft = release("v0.6.0", &["Seek.exe"]);
         draft.draft = true;
         assert!(newer(draft, &now).is_none(), "draft");
+        // The release page link is opened by the shell: only GitHub's page for this project.
+        for url in [r"\\attacker\share\x.exe", "file:///C:/x.exe", "https://github.com/mpeters21575/seek/releasesX", "https://evil.example/mpeters21575/seek/releases/"] {
+            let mut r = release("v0.6.0", &["Seek.exe", "Seek.exe.minisig"]);
+            r.html_url = url.into();
+            assert!(newer(r, &now).is_none(), "{url}");
+        }
     }
 
     #[test]

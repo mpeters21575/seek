@@ -44,10 +44,8 @@ fn u64_at(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
 }
 
-/// `None` if the file is not a readable ZIP (damaged, cut off, split over disks).
-pub fn list(path: &Path, limit: usize) -> Option<Listing> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let len = f.metadata().ok()?.len();
+/// Entry count, directory length and offset from the end record (ZIP64 too).
+fn directory(f: &mut std::fs::File, len: u64) -> Option<(u64, u64, u64)> {
     let tail_len = len.min(TAIL);
     f.seek(SeekFrom::Start(len - tail_len)).ok()?;
     let mut tail = vec![0u8; tail_len as usize];
@@ -71,6 +69,22 @@ pub fn list(path: &Path, limit: usize) -> Option<Listing> {
     if dir_at.checked_add(dir_len)? > len {
         return None;
     }
+    Some((count, dir_len, dir_at))
+}
+
+/// Entries and central-directory bytes a ZIP says it has, read from its end record
+/// only: a cheap check before handing the file to a reader that loads them all.
+pub(crate) fn directory_size(path: &Path) -> Option<(u64, u64)> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    directory(&mut f, len).map(|(count, dir_len, _)| (count, dir_len))
+}
+
+/// `None` if the file is not a readable ZIP (damaged, cut off, split over disks).
+pub fn list(path: &Path, limit: usize) -> Option<Listing> {
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let (count, dir_len, dir_at) = directory(&mut f, len)?;
     f.seek(SeekFrom::Start(dir_at)).ok()?;
     let mut r = BufReader::with_capacity(64 * 1024, f.take(dir_len));
     // Top-level name → (is a folder, size). Bounded by MAX_ENTRIES.

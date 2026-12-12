@@ -19,10 +19,14 @@ jobs:
   windows:
     name: Build and publish the installer
     runs-on: windows-latest
+    env:
+      SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      # Pinned to commits: this job holds the update signing key, the root of trust for
+      # every installed copy. Bump the SHAs by hand (comment says which version).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Version matches the tag
         shell: bash
         run: |
@@ -31,37 +35,86 @@ jobs:
       - name: Engine tests
         run: cargo test -p seek-core
       - name: Install the Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
-      # With a code-signing certificate in the secrets SEEK_CODESIGN_PFX (the .pfx,
-      # base64) and SEEK_CODESIGN_PASSWORD, Seek.exe and the installer get an
-      # Authenticode signature (no SmartScreen warning, AppLocker publisher rules).
-      # Without them the build is exactly what it was before.
-      - name: Build the installer
+        run: cargo install tauri-cli --version "=2.13.0" --locked
+      # Authenticode signature (no "Unknown publisher") through SignPath Foundation, free for
+      # open source; setup in docs/signing.md. Each signing request waits for an approval on
+      # signpath.io. Without the SIGNPATH_API_TOKEN secret the release is built unsigned.
+      - name: Build the installer, unsigned
+        if: env.SIGNPATH != 'true'
         working-directory: crates/seek-app
+        run: cargo tauri build --bundles nsis
+      # Signed: Seek.exe first, then the installer is made around the signed Seek.exe and
+      # signed itself, because SignPath can't sign inside an NSIS installer.
+      - name: Build Seek.exe
+        if: env.SIGNPATH == 'true'
+        working-directory: crates/seek-app
+        run: cargo tauri build --no-bundle
+      - name: Upload Seek.exe for signing
+        if: env.SIGNPATH == 'true'
+        id: exe
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/release/Seek.exe
+          archive: false
+      - name: Sign Seek.exe (approve on signpath.io)
+        if: env.SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: seek-exe
+          github-artifact-id: ${{ steps.exe.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 14400
+          output-artifact-directory: target/signed-exe
+          skip-decompress: true
+      - name: Build the installer around the signed Seek.exe
+        if: env.SIGNPATH == 'true'
         shell: bash
-        env:
-          SEEK_CODESIGN_PFX: ${{ secrets.SEEK_CODESIGN_PFX }}
-          SEEK_CODESIGN_PASSWORD: ${{ secrets.SEEK_CODESIGN_PASSWORD }}
         run: |
-          if [ -z "$SEEK_CODESIGN_PFX" ]; then
-            echo "No code-signing certificate set: building without an Authenticode signature"
-            cargo tauri build --bundles nsis
-            exit
-          fi
-          export SEEK_CODESIGN_PFX_FILE="$(cygpath -m "$RUNNER_TEMP")/codesign.pfx"
-          trap 'rm -f "$SEEK_CODESIGN_PFX_FILE"' EXIT
-          printf '%s' "$SEEK_CODESIGN_PFX" | base64 -d > "$SEEK_CODESIGN_PFX_FILE"
-          script="$(cygpath -m "$GITHUB_WORKSPACE")/scripts/codesign.ps1"
-          cargo tauri build --bundles nsis --config "{\"bundle\":{\"windows\":{\"signCommand\":{\"cmd\":\"pwsh\",\"args\":[\"-NoProfile\",\"-File\",\"$script\",\"%1\"]}}}}"
-          # The update signature below covers the file as it is now, Authenticode signature included.
-          powershell -NoProfile -Command "if ((Get-AuthenticodeSignature '../../target/release/Seek.exe').SignerCertificate -eq \$null) { exit 1 }" || { echo "Seek.exe was not signed"; exit 1; }
+          mv -f target/signed-exe/Seek.exe target/release/Seek.exe
+          cd crates/seek-app && cargo tauri bundle --bundles nsis
+      - name: Upload the installer for signing
+        if: env.SIGNPATH == 'true'
+        id: setup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: target/release/bundle/nsis/Seek_*_x64-setup.exe
+          archive: false
+      - name: Sign the installer (approve on signpath.io)
+        if: env.SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.setup.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 14400
+          output-artifact-directory: target/signed-setup
+          skip-decompress: true
+      - name: Check both signatures
+        if: env.SIGNPATH == 'true'
+        shell: pwsh
+        run: |
+          Move-Item -Force target/signed-setup/*.exe target/release/bundle/nsis/
+          # The update signature below must cover Seek.exe with its Authenticode signature.
+          foreach ($f in @('target/release/Seek.exe') + (Get-ChildItem target/release/bundle/nsis/Seek_*_x64-setup.exe).FullName) {
+            $s = Get-AuthenticodeSignature $f
+            if ($s.Status -ne 'Valid') { throw "$f is not signed ($($s.Status))" }
+          }
+      # Built before the key is in the environment: no build script sees it.
+      - name: Build the update signer
+        run: cargo build -q --release -p seek-sign
       - name: Sign Seek.exe for updates
         shell: bash
         env:
           SEEK_SIGNING_KEY: ${{ secrets.SEEK_SIGNING_KEY }}
         run: |
           [ -n "$SEEK_SIGNING_KEY" ] || { echo "The SEEK_SIGNING_KEY secret is missing; refusing to publish an unsigned update"; exit 1; }
-          cargo run -q -p seek-sign -- sign target/release/Seek.exe "${GITHUB_REF_NAME#v}"
+          target/release/seek-sign sign target/release/Seek.exe "${GITHUB_REF_NAME#v}"
       - name: Publish the release
         shell: bash
         env:

@@ -8,7 +8,7 @@ python3 -m http.server 5393 --bind 127.0.0.1 >/dev/null 2>&1 & SRV=$!
 trap 'kill $SRV; rm -f ui' EXIT
 sleep 1
 node record.js                                   # frames/*.jpg and sfx.json
-python3 synth.py 37.9                            # music.wav and fx.wav
+python3 synth.py 45.5                            # music.wav and fx.wav
 python3 voice.py                                 # v0..v9.wav and voice.json
 ins=""; f=""; mix=""
 n=$(python3 -c "import json;print(len(json.load(open('voice.json'))))")

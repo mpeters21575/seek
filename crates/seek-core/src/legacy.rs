@@ -468,17 +468,26 @@ fn ppt(path: &Path, out: &mut Out) -> Option<()> {
         }
     }
 
-    // Text boxes that aren't placeholders live in the slide itself.
+    // Text boxes that aren't placeholders live in the slide itself. Each slide record is
+    // walked once, within one budget for the whole file: a crafted slide list can point
+    // thousands of entries at one slide full of boxes.
+    let mut walked = std::collections::HashSet::new();
+    let mut budget = 10_000usize;
     for s in &mut slides {
-        let Some(off) = s.persist.and_then(|p| persist.get(&p)) else { continue };
-        let Some(r) = pd.get(*off..).and_then(|d| records(d).next()) else { continue };
+        let Some(&off) = s.persist.and_then(|p| persist.get(&p)) else { continue };
+        if budget == 0 || !walked.insert(off) {
+            continue;
+        }
+        let Some(r) = pd.get(off..).and_then(|d| records(d).next()) else { continue };
         if r.kind != RT_SLIDE {
             continue;
         }
         let mut boxes = Vec::new();
         textboxes(r.body, false, 0, &mut boxes);
+        budget = budget.saturating_sub(boxes.len());
+        let mut have: std::collections::HashSet<String> = s.texts.iter().map(|(_, t)| t.clone()).collect();
         for t in boxes {
-            if !s.texts.iter().any(|(_, have)| *have == t.1) {
+            if have.insert(t.1.clone()) {
                 s.texts.push(t);
             }
         }
@@ -577,6 +586,33 @@ mod tests {
         assert_eq!(found, vec![(1, "Hé\rthere".to_string())]);
         // Truncated records end the walk instead of reading past the data.
         assert_eq!(records(&data[..data.len() - 2]).count(), 1);
+    }
+
+    /// Many slide-list entries pointing at one slide full of text boxes used to be
+    /// walked once per entry, with an O(n²) duplicate check: minutes for a 0.5 MB file.
+    #[test]
+    fn repeated_slide_entries_are_cheap() {
+        use std::io::Write;
+        fn rec(ver_inst: u16, kind: u16, body: &[u8]) -> Vec<u8> {
+            [&ver_inst.to_le_bytes()[..], &kind.to_le_bytes(), &(body.len() as u32).to_le_bytes(), body].concat()
+        }
+        let tb: Vec<u8> = (0..10_000).flat_map(|i| rec(0x000F, RT_CLIENT_TEXTBOX, &rec(0, RT_TEXT_BYTES_ATOM, format!("t{i}").as_bytes()))).collect();
+        let slide = rec(0x000F, RT_SLIDE, &tb);
+        let persist_dir = [((1u32 << 20) | 1).to_le_bytes(), 0u32.to_le_bytes()].concat();
+        let mut atom = vec![0u8; 20];
+        atom[..4].copy_from_slice(&1u32.to_le_bytes());
+        let list: Vec<u8> = (0..2_000).flat_map(|_| rec(0, RT_SLIDE_PERSIST_ATOM, &atom)).collect();
+        let doc = rec(0x000F, RT_DOCUMENT, &rec(0x000F, RT_SLIDE_LIST_WITH_TEXT, &list));
+        let stream = [slide, doc, rec(0, RT_PERSIST_DIRECTORY_ATOM, &persist_dir)].concat();
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("x.ppt");
+        let mut cf = cfb::create(&p).unwrap();
+        cf.create_stream("PowerPoint Document").unwrap().write_all(&stream).unwrap();
+        cf.flush().unwrap();
+        drop(cf);
+        let t = std::time::Instant::now();
+        assert!(render(&p, "ppt").is_some());
+        assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
     }
 
     #[test]

@@ -209,6 +209,24 @@ const CONTENT_FILE: &str = "content.bin";
 /// app. A mapped file can't be replaced, so every build writes a new one,
 /// `content-<number>.idx`, and the older ones are deleted once nothing uses them.
 const CONTENT_INDEX_PREFIX: &str = "content-";
+/// Documents the reader process died or hung on, as `mtime<TAB>path`: not read again
+/// until they change.
+const SKIP_DOCS_FILE: &str = "skip-documents.txt";
+
+/// After the reader process died or hung: add the documents it was reading to the
+/// skip list, so the next build gets past them instead of failing on them again.
+fn skip_unfinished(list: &Path, log: &Path, skip_file: &Path) {
+    let bad = content::unfinished(log);
+    let Some(listed) = content::read_doc_list(list) else { return };
+    let mut skip = content::read_doc_list(skip_file).unwrap_or_default();
+    for d in listed.into_iter().filter(|d| bad.contains(&d.path)) {
+        log::warn!("skipping {} from now on: the document reader stopped on it", d.path);
+        skip.push(d);
+    }
+    if let Err(e) = content::write_doc_list(&skip, skip_file) {
+        log::warn!("could not save {}: {e}", skip_file.display());
+    }
+}
 const CONTENT_INDEX_EXT: &str = "idx";
 /// The single file of versions before 0.7, which is no longer read.
 const OLD_CONTENT_INDEX_FILE: &str = "content.idx";
@@ -709,7 +727,10 @@ impl Engine {
         // and the running app different.
         let old = {
             let mut cur = self.settings.write();
-            new.save(&self.paths.settings_file)?;
+            // The file keeps the user's own choices; the policy is applied again at load.
+            let mut own = new.clone();
+            self.policy.unapply(&mut own, &Settings::load(&self.paths.settings_file));
+            own.save(&self.paths.settings_file)?;
             std::mem::replace(&mut *cur, new.clone())
         };
         if new_dir != old_dir {
@@ -1456,11 +1477,12 @@ impl Engine {
             .index
             .read()
             .root_names()
-            .filter(|r| !roots.iter().any(|x| x == r) && net != Net::All && drives::is_remote(r) && net_scans.known(r, fp) && root_allowed(s, r))
+            .filter(|r| !roots.iter().any(|x| x == r) && drives::is_remote(r) && net_scans.known(r, fp) && root_allowed(s, r))
             .map(str::to_string)
             .collect();
         plan.extend(offline.into_iter().map(|r| (r, true)));
-        let kept = plan.iter().any(|(_, k)| *k).then(|| match &prior {
+        // Shares to take from the index, and shares that may fall back to it below.
+        let kept = plan.iter().any(|(r, k)| *k || (drives::is_remote(r) && index_has(r))).then(|| match &prior {
             Some(_) => None,
             None => Some(walk::Prior::new(&self.index.read(), 0)),
         });
@@ -1482,6 +1504,7 @@ impl Engine {
         }
         self.set_status(|st| st.scanning = true);
         let had_index = !self.index.read().is_empty();
+        let fell_back = Mutex::new(Vec::<String>::new());
         let nodes: Vec<(String, i64, walk::Node)> = std::thread::scope(|sc| {
             sc.spawn(|| {
                 while !done.load(Ordering::Relaxed) {
@@ -1508,6 +1531,14 @@ impl Engine {
                             Some(p) if walk::dir_mtime_reliable(r) => walk::walk_quick(r, p.root(r), &ctx, p),
                             _ => walk::walk(r, &ctx),
                         };
+                        // A share that answers but lists nothing (VPN dropping, access denied)
+                        // keeps its previous listing instead of vanishing from search.
+                        if node.entries.is_empty() && drives::is_remote(r) {
+                            if let Some((p, id)) = kept.and_then(|p| Some((p, p.root(r)?))) {
+                                fell_back.lock().push(r.clone());
+                                return (r.clone(), p.mtime(id), walk::from_prior(id, &ctx, p));
+                            }
+                        }
                         (r.clone(), node.mtime.unwrap_or(mtime), node)
                     })
                     .collect()
@@ -1520,8 +1551,13 @@ impl Engine {
         }
         // Network shares that were listed now (and could be: an unreachable share
         // lists nothing, and is tried again at the next scan).
-        let listed: Vec<&str> =
-            plan.iter().zip(&nodes).filter(|((r, keep), (_, _, node))| !keep && drives::is_remote(r) && !node.entries.is_empty()).map(|((r, _), _)| r.as_str()).collect();
+        let fell_back = fell_back.into_inner();
+        let listed: Vec<&str> = plan
+            .iter()
+            .zip(&nodes)
+            .filter(|((r, keep), (_, _, node))| !keep && drives::is_remote(r) && !node.entries.is_empty() && !fell_back.contains(r))
+            .map(|((r, _), _)| r.as_str())
+            .collect();
         if !listed.is_empty() {
             for r in &listed {
                 net_scans.record(r, fp, started);
@@ -1720,6 +1756,7 @@ impl Engine {
             cur.store(true, Ordering::SeqCst);
             *cur = cancel.clone();
         }
+        let skip: FxHashSet<(String, i64)> = content::read_doc_list(&self.index_dir().join(SKIP_DOCS_FILE)).unwrap_or_default().into_iter().map(|d| (d.path, d.mtime)).collect();
         let (files, left_out) = {
             let idx = self.index.read();
             // Never read documents on network shares: every client would pull every
@@ -1734,8 +1771,9 @@ impl Engine {
                 |id| idx.meta(id).mtime,
                 |id| {
                     let path = idx.path(id);
-                    if !content::secret(&path) && !remote.iter().any(|r| settings::starts_with_path(&path, r)) {
-                        files.push(Doc { path, mtime: idx.meta(id).mtime });
+                    let mtime = idx.meta(id).mtime;
+                    if !content::secret(&path) && !remote.iter().any(|r| settings::starts_with_path(&path, r)) && !skip.contains(&(path.clone(), mtime)) {
+                        files.push(Doc { path, mtime });
                     }
                 },
             );
@@ -1762,7 +1800,12 @@ impl Engine {
                             drop(files);
                             run(&list, &cache, &out, &cancel)
                         };
+                        let log = content::reading_log(&list);
+                        if !ok && !cancel.load(Ordering::SeqCst) {
+                            skip_unfinished(&list, &log, &dir.join(SKIP_DOCS_FILE));
+                        }
                         let _ = std::fs::remove_file(&list);
+                        let _ = std::fs::remove_file(&log);
                         let loaded = if ok && !cancel.load(Ordering::SeqCst) { ContentIndex::load(&out) } else { None };
                         if loaded.is_some() {
                             loaded
@@ -1964,9 +2007,25 @@ mod tests {
     }
 
     #[test]
+    fn documents_the_reader_died_on_are_skipped() {
+        let d = tempfile::tempdir().unwrap();
+        let (list, skip) = (d.path().join("c.list"), d.path().join(SKIP_DOCS_FILE));
+        let docs = vec![Doc { path: "/a.pdf".into(), mtime: 1 }, Doc { path: "/b.pdf".into(), mtime: 2 }, Doc { path: "/c.pdf".into(), mtime: 3 }];
+        content::write_doc_list(&docs, &list).unwrap();
+        let log = content::reading_log(&list);
+        // a.pdf finished, b.pdf was open when the process died, c.pdf never started.
+        std::fs::write(&log, "+/a.pdf\n+/b.pdf\n-/a.pdf\n").unwrap();
+        assert_eq!(content::unfinished(&log), vec!["/b.pdf".to_string()]);
+        skip_unfinished(&list, &log, &skip);
+        let skipped = content::read_doc_list(&skip).unwrap();
+        assert_eq!(skipped.iter().map(|d| (d.path.as_str(), d.mtime)).collect::<Vec<_>>(), vec![("/b.pdf", 2)]);
+    }
+
+    #[test]
     fn network_shares_by_name_only_and_not_rescanned_until_due() {
         let tmp = tempfile::tempdir().unwrap();
-        let (local, share) = (tmp.path().join("local"), tmp.path().join("share"));
+        let base = tmp.path().canonicalize().unwrap(); // macOS: roots are canonical, /var is /private/var
+        let (local, share) = (base.join("local"), base.join("share"));
         std::fs::create_dir_all(&local).unwrap();
         std::fs::create_dir_all(share.join("Projects")).unwrap();
         std::fs::write(local.join("mine.md"), "zanzibar local notes").unwrap();
@@ -2009,7 +2068,23 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         wait_for(&e, |s| !s.scanning);
         assert!(found("theirs"), "offline share kept");
+        // Also by "Full re-index", the button pressed when something looks wrong.
+        e.request_rescan(true);
+        std::thread::sleep(Duration::from_millis(300));
+        wait_for(&e, |s| !s.scanning);
+        assert!(found("theirs"), "offline share kept by a full re-index");
         std::fs::rename(&away, &share).unwrap();
+        // Reachable but not listable (access denied): the previous listing stays.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&share, std::fs::Permissions::from_mode(0o000)).unwrap();
+            e.request_rescan(true);
+            std::thread::sleep(Duration::from_millis(300));
+            wait_for(&e, |s| !s.scanning);
+            std::fs::set_permissions(&share, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(found("theirs"), "unlistable share kept");
+        }
 
         // After a restart the share comes from the saved index, not from the server.
         e.shutdown();

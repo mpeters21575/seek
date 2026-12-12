@@ -27,6 +27,8 @@
   let keepAfterRun = null; // path to keep selected after the next search (rename)
   let sel = 0;
   let seq = 0;
+  let shown = 0; // the search whose results are on screen
+  let pendingEnter = null; // Enter pressed before those results arrived
   let detailTimer = 0;
   let flashTimer = 0;
   const detailCache = new Map(); // path → details (small LRU)
@@ -160,6 +162,8 @@
       dupSets = 0;
       sel = 0;
       render();
+      shown = my;
+      pendingEnter = null;
       return;
     }
     let r;
@@ -167,15 +171,21 @@
       r = await invoke('search', { q: input.value, scope });
     } catch (e) {
       console.error('search failed', e);
+      if (my === seq) (shown = my), (pendingEnter = null);
       return;
     }
     if (!r || my !== seq) return; // superseded by a newer keystroke
     rawHits = r.hits;
     total = r.total;
     dupSets = r.dup_sets || 0;
-    arrange(keepAfterRun ?? (qlOpen && hits[sel] ? hits[sel].path : null));
+    // Keep the item the user moved to, not its position, when the list changes under them.
+    arrange(keepAfterRun ?? ((navMode || qlOpen) && hits[sel] ? hits[sel].path : null));
     keepAfterRun = null;
     render();
+    shown = my;
+    const enter = pendingEnter;
+    pendingEnter = null;
+    if (enter) enter();
   }
 
   function fmt(n) {
@@ -1142,11 +1152,14 @@
       case 'ArrowUp': e.preventDefault(); navMode = true; select(sel - 1); return;
       case 'PageDown': e.preventDefault(); navMode = true; select(sel + 8); return;
       case 'PageUp': e.preventDefault(); navMode = true; select(sel - 8); return;
-      case 'Enter':
+      case 'Enter': {
         e.preventDefault();
-        if (e.shiftKey) openWithSel();
-        else openSel(e.ctrlKey || e.metaKey);
+        const act = e.shiftKey ? () => openWithSel() : ((reveal) => () => openSel(reveal))(e.ctrlKey || e.metaKey);
+        // Results for what was just typed aren't on screen yet: open from those, not the old list.
+        if (shown !== seq) pendingEnter = act;
+        else act();
         return;
+      }
       case 'Tab': e.preventDefault(); cycleScope(e.shiftKey ? -1 : 1); return;
       case 'Escape':
         e.preventDefault();
@@ -1183,7 +1196,9 @@
   results.addEventListener('dblclick', async (e) => {
     const copy = e.target.closest('.copy');
     if (copy) {
-      await openHit(hits[sel], copy.dataset.path, e.ctrlKey || e.metaKey);
+      // The copy's own result (a click on a copy line doesn't select its row).
+      const h = hits[Number(copy.parentElement.dataset.i)];
+      if (h) await openHit(h, copy.dataset.path, e.ctrlKey || e.metaKey);
       return;
     }
     const row = e.target.closest('.row');

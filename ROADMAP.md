@@ -18,7 +18,7 @@ Measured on Linux with 1 million synthetic files: 98 MB steady, 192 MB at the pe
 full scan. Since 0.6.x (PR 15) network shares are no longer read or walked at every start, which
 removes most of the document list and the network load on that machine.
 
-Done after 0.6.2: the document list is bounded (at most 250,000 documents, the most recently
+Done in 0.7.0: the document list is bounded (at most 250,000 documents, the most recently
 changed first, chosen from 12 bytes per candidate instead of a path each), `content.idx` is
 mapped instead of read onto the heap, and the path lookup table holds ids only (4 bytes a slot
 instead of 16). Not yet measured on that machine.
