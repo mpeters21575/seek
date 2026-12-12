@@ -1603,7 +1603,9 @@ mod tests {
         assert_eq!(ci.query(&["zanz".into()], 10), (1, vec![0]));
         assert_eq!((ci.doc_mtime(0), ci.doc_path(0)), (7, files[0].path.as_str()));
         assert_eq!(ci.memory_bytes(), 0, "mapped, not copied");
-        // Damaged files are refused, not trusted.
+        // Damaged files are refused, not trusted. Unmap first: Windows refuses to
+        // write to a file that is mapped (which is why each build gets a new file).
+        drop(ci);
         let mut bytes = std::fs::read(&out).unwrap();
         bytes.truncate(bytes.len() - 3);
         std::fs::write(&out, &bytes).unwrap();
