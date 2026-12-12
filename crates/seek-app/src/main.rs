@@ -351,6 +351,10 @@ async fn quick_look(app: AppHandle, state: State<'_, AppState>, path: String, ki
         if h.state::<AppState>().ql_gen.load(Ordering::SeqCst) != gen {
             return QuickLook::None { badge: String::new() };
         }
+        // A repository (its `.git` result or its folder) opens the git view.
+        if let Some(view) = h.state::<AppState>().engine.git_view(&p, kind) {
+            return QuickLook::Git { view };
+        }
         seek_core::preview::quick_look(&p, kind)
     })
     .await
