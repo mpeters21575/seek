@@ -29,6 +29,7 @@
     ['recency', 'Rank by recent use', 'Things you open often rise to the top'],
     ['preview', 'Show preview pane', 'Details for the selected result'],
     ['clear_on_close', 'Clear query on close', 'Start empty every time'],
+    ['confirm_run', 'Ask before running downloads', 'Programs from the internet or a network share'],
   ];
   const INDEX_OPTS = [
     ['contents', 'Search inside documents', 'Text in PDF, DOCX, MD, code'],
@@ -43,6 +44,7 @@
     recency: 'Files and apps you open often move up the list, so the things you use most are quickest to reach.',
     preview: 'Shows a panel next to the results with details about the selected item, such as its size, date and a small preview.',
     clear_on_close: 'Every time you open Seek, the search box starts empty. Turn it off to see your last search again.',
+    confirm_run: 'Before Seek starts a program that was downloaded or sits on a network share, it asks you first. Programs installed on this computer start right away.',
     autostart: 'Seek starts by itself when you turn on your computer, so the hotkey works right away.',
     check_updates: 'Seek checks now and then whether a newer version exists and offers it in the launcher. Nothing changes until you click to install. "Check now" works even when this is off.',
     roots: 'The folders and drives Seek looks through. Only things stored here show up in your searches.',
@@ -118,11 +120,14 @@
     const t = el('span', 'switch-text');
     const l = el('span', 'switch-label', label);
     if (TIPS[id]) l.appendChild(info(id));
-    t.append(l, el('span', 'switch-sub', sub));
+    // Fixed in policy.toml: show the value, and say why it can't be changed.
+    const locked = (st.locked || []).includes(id);
+    t.append(l, el('span', 'switch-sub', locked ? 'Set by your administrator' : sub));
     const track = el('span', 'track');
     track.appendChild(el('span', 'knob'));
     b.append(t, track);
-    b.addEventListener('click', flip);
+    b.disabled = locked;
+    if (!locked) b.addEventListener('click', flip);
     return b;
   }
 
@@ -201,6 +206,11 @@
     skipInput.before(
       ...s.index.skip.map((k, i) => {
         const chip = el('span', 'chip', k);
+        if ((st.lockedSkip || []).some((r) => r.trim().toLowerCase() === k.trim().toLowerCase())) {
+          chip.title = 'Set by your administrator';
+          chip.classList.add('locked');
+          return chip;
+        }
         const x = el('button', 'x', '×');
         x.type = 'button';
         x.setAttribute('aria-label', 'Stop skipping ' + k);
@@ -427,12 +437,14 @@
     }
     const parts = [fmt(s.indexed) + ' items', fmt(s.apps) + ' apps'];
     if (st.settings.index.contents) parts.push(fmt(s.content_docs) + ' documents' + (s.content_building ? ' (updating…)' : ''));
+    // Over the limit: say so, instead of silently not finding text in old documents.
+    if (st.settings.index.contents && s.content_left_out) parts.push(fmt(s.content_left_out) + ' older documents found by name only');
     parts.push(s.memory_mb + ' MB');
     if (s.last_scan_ms) parts.push((s.last_scan_quick ? 'quick re-index ' : 'full scan ') + (s.last_scan_ms / 1000).toFixed(1) + ' s');
     $('stats').textContent = parts.join(' · ');
     // Drives come and go while Settings is open; update the line in place (keeps focus).
     const ext = $('index-opts').querySelector('[data-id="external"] .switch-sub');
-    if (ext) ext.textContent = optSub('external', INDEX_OPTS.find((o) => o[0] === 'external')[2]);
+    if (ext && !(st.locked || []).includes('external')) ext.textContent = optSub('external', INDEX_OPTS.find((o) => o[0] === 'external')[2]);
   }
 
   // Hotkey recorder (same rules as the design).

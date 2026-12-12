@@ -8,6 +8,7 @@
 
 pub mod actions;
 pub mod apps;
+pub mod archive;
 pub mod content;
 pub mod drives;
 pub mod engine;
@@ -17,10 +18,12 @@ pub mod index;
 pub mod legacy;
 pub mod office;
 pub mod persist;
+pub mod policy;
 pub mod preview;
 pub mod rules;
 pub mod search;
 pub mod settings;
+pub mod thumb;
 pub mod types;
 pub mod walk;
 

@@ -32,9 +32,29 @@ jobs:
         run: cargo test -p seek-core
       - name: Install the Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
+      # With a code-signing certificate in the secrets SEEK_CODESIGN_PFX (the .pfx,
+      # base64) and SEEK_CODESIGN_PASSWORD, Seek.exe and the installer get an
+      # Authenticode signature (no SmartScreen warning, AppLocker publisher rules).
+      # Without them the build is exactly what it was before.
       - name: Build the installer
         working-directory: crates/seek-app
-        run: cargo tauri build --bundles nsis
+        shell: bash
+        env:
+          SEEK_CODESIGN_PFX: ${{ secrets.SEEK_CODESIGN_PFX }}
+          SEEK_CODESIGN_PASSWORD: ${{ secrets.SEEK_CODESIGN_PASSWORD }}
+        run: |
+          if [ -z "$SEEK_CODESIGN_PFX" ]; then
+            echo "No code-signing certificate set: building without an Authenticode signature"
+            cargo tauri build --bundles nsis
+            exit
+          fi
+          export SEEK_CODESIGN_PFX_FILE="$(cygpath -m "$RUNNER_TEMP")/codesign.pfx"
+          trap 'rm -f "$SEEK_CODESIGN_PFX_FILE"' EXIT
+          printf '%s' "$SEEK_CODESIGN_PFX" | base64 -d > "$SEEK_CODESIGN_PFX_FILE"
+          script="$(cygpath -m "$GITHUB_WORKSPACE")/scripts/codesign.ps1"
+          cargo tauri build --bundles nsis --config "{\"bundle\":{\"windows\":{\"signCommand\":{\"cmd\":\"pwsh\",\"args\":[\"-NoProfile\",\"-File\",\"$script\",\"%1\"]}}}}"
+          # The update signature below covers the file as it is now, Authenticode signature included.
+          powershell -NoProfile -Command "if ((Get-AuthenticodeSignature '../../target/release/Seek.exe').SignerCertificate -eq \$null) { exit 1 }" || { echo "Seek.exe was not signed"; exit 1; }
       - name: Sign Seek.exe for updates
         shell: bash
         env:

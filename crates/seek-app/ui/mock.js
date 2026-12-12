@@ -26,6 +26,7 @@
     // Copies: same name and size somewhere else.
     { name: 'Invoice-2026-11.pdf', dir: '~/Downloads', kind: 'file', ext: 'PDF', size: '214 KB', mod: 'Today, 09:10' },
     { name: 'Invoice-2026-11.pdf', dir: '~/Desktop/to sort', kind: 'file', ext: 'PDF', size: '214 KB', mod: 'Yesterday' },
+    { name: 'SetupTool.exe', dir: '~/Downloads', kind: 'file', ext: 'EXE', size: '4.1 MB', mod: 'Today, 08:02' },
     { name: 'Inventory.xlsx', dir: '~/Downloads', kind: 'file', ext: 'XLSX', size: '1.2 MB', mod: '1 Dec 2026' },
   ].map((it) => ({ ...it, path: it.dir + '/' + it.name, bytes: toBytes(it.size) }));
   function toBytes(s) {
@@ -43,7 +44,7 @@
   const state = {
     settings: {
       hotkey: ['Ctrl', 'Space'], theme: 'dark', accent: '#f2b35a', density: 'comfortable',
-      fuzzy: true, recency: true, preview: true, clear_on_close: false, check_updates: true, group: 'none', icon: '', brand_name: '', custom_accent: '',
+      fuzzy: true, recency: true, preview: true, clear_on_close: false, confirm_run: true, check_updates: true, group: 'none', icon: '', brand_name: '', custom_accent: '',
       index: { roots: ['~', 'D:\\'], skip: ['node_modules', '.git', 'bin/obj', '~/AppData/Local/Temp', '*.tmp'], contents: true, hidden: false, external: true, dir: '' },
     },
     settingsFile: '~\\AppData\\Roaming\\Seek\\settings.toml',
@@ -53,6 +54,9 @@
     platform: 'windows',
     autostart: true,
     version: '0.6.2',
+    // Preview-only: ?policy=1 shows the Settings window on a PC with a policy.toml.
+    locked: new URLSearchParams(location.search).get('policy') ? ['confirm_run', 'external'] : [],
+    lockedSkip: new URLSearchParams(location.search).get('policy') ? ['*.tmp'] : [],
   };
   // Preview-only: ?indexing=1 shows the launcher while the indexer is running.
   if (new URLSearchParams(location.search).get('indexing')) Object.assign(state.status, { scanning: true, indexed: 128442, scanned: 128442 });
@@ -167,6 +171,8 @@
         await new Promise((r) => setTimeout(r, 600));
         return { version: state.version, disabled: false, checking: false, installing: false, checkedSecsAgo: 0, available: null, error: null };
       }
+      case 'open_item':
+        return !args.reveal && !args.confirmed && state.settings.confirm_run && /\.(exe|msi|bat|cmd|ps1|scr|lnk)$/i.test(args.path) && /downloads/i.test(args.path) ? 'This program is in your Downloads folder.' : null;
       case 'open_link': return null;
       case 'copy_path': return null;
       case 'open_with': return null;

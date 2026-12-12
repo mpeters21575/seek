@@ -133,6 +133,12 @@ fn file_preview(path: &str, ext: &str, len: u64) -> Preview {
             Err(_) => Preview::None,
         };
     }
+    if crate::archive::is_zip(ext) {
+        return match crate::archive::list(Path::new(path), FOLDER_CHILDREN) {
+            Some(l) if !l.entries.is_empty() => Preview::Folder { children: l.entries.into_iter().map(|e| Child { name: e.name, folder: e.folder }).collect() },
+            _ => Preview::None,
+        };
+    }
     if is_document(ext) {
         if len > 40 * 1024 * 1024 {
             return Preview::None;
@@ -240,6 +246,16 @@ pub fn quick_look(path: &str, kind: Kind) -> QuickLook {
     let lower = ext.to_lowercase();
     if let Some(media) = media_kind(&lower) {
         return QuickLook::Media { media };
+    }
+    if crate::archive::is_zip(&lower) {
+        return match crate::archive::list(Path::new(path), QL_CHILDREN) {
+            Some(l) => {
+                let children =
+                    l.entries.into_iter().map(|e| QlChild { size: if e.folder { String::new() } else { crate::format::size(e.size) }, name: e.name, folder: e.folder }).collect();
+                QuickLook::Folder { children, total: l.total }
+            }
+            None => none(&ext),
+        };
     }
     if let Some(format) = doc_layout(&lower).filter(|_| md.len() <= 100 * 1024 * 1024) {
         let doc = if crate::office::base_format(&lower).is_some() { crate::office::render(Path::new(path), &lower) } else { crate::legacy::render(Path::new(path), &lower) };

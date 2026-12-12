@@ -100,7 +100,6 @@ const TEXT_EXTS: &[&str] = &[
     "vtt",
     "org",
     "adoc",
-    "env",
     "gitignore",
     "dockerfile",
     "makefile",
@@ -131,6 +130,46 @@ const MAX_DOCS: usize = 250_000;
 const MAX_TOKENS_PER_TERM: usize = 512;
 const MIN_TOKEN: usize = 3;
 const MAX_TOKEN: usize = 40;
+
+/// Folders whose files hold keys and tokens, whatever they are called.
+const SECRET_DIRS: &[&str] = &[".ssh", ".aws", ".gnupg", ".azure", ".kube", ".docker"];
+/// Parts of a file name that say it holds passwords.
+const SECRET_WORDS: &[&str] = &["password", "passwd", "wachtwoord", "secret", "credential"];
+
+/// Files whose words must never end up in the document index: the index is plain
+/// text on disk and outlives the file, so a password in it stays readable after
+/// the file is gone. Their names are still found, and the preview still shows them.
+pub fn secret(path: &str) -> bool {
+    let mut parts = path.rsplit(['/', '\\']);
+    let name = parts.next().unwrap_or(path).to_lowercase();
+    name.ends_with(".env") || name.starts_with(".env.") || SECRET_WORDS.iter().any(|w| name.contains(w)) || parts.any(|dir| SECRET_DIRS.iter().any(|s| dir.eq_ignore_ascii_case(s)))
+}
+
+/// Choose the documents to read when there are more than [`MAX_DOCS`]: the most
+/// recently changed ones, which are the ones people look for. `ids` are all
+/// candidates in index order; `take` is called in that same order for each chosen
+/// id. Returns how many candidates were left out
+/// by the limit. Memory: 12 bytes per candidate, no paths, so a disk with
+/// millions of documents costs megabytes here instead of a path string each.
+pub fn newest_docs(ids: impl Iterator<Item = u32>, mtime: impl Fn(u32) -> i64, take: impl FnMut(u32)) -> usize {
+    newest(ids, mtime, take, MAX_DOCS)
+}
+
+fn newest(ids: impl Iterator<Item = u32>, mtime: impl Fn(u32) -> i64, mut take: impl FnMut(u32), max: usize) -> usize {
+    let mut all: Vec<(i64, u32)> = ids.map(|id| (mtime(id), id)).collect();
+    let total = all.len();
+    if total > max {
+        // Newest first; the id breaks ties so the choice is the same on every run
+        // and the cache of already-read documents keeps matching.
+        all.select_nth_unstable_by(max, |a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        all.truncate(max);
+        all.sort_unstable_by_key(|&(_, id)| id);
+    }
+    for &(_, id) in &all {
+        take(id);
+    }
+    total - all.len()
+}
 
 pub fn indexable(ext_lower: &str) -> bool {
     TEXT_EXTS.contains(&ext_lower) || DOC_EXTS.contains(&ext_lower) || office_family(ext_lower).is_some() || crate::legacy::format(ext_lower).is_some()
@@ -634,12 +673,48 @@ pub struct Doc {
     pub mtime: i64,
 }
 
-#[derive(Default)]
+/// The finished index as one block of bytes: on the heap when it was just built in
+/// this process, otherwise the index file mapped into memory. A mapped file costs
+/// no private memory: Windows pages it in as it is searched and can drop the pages
+/// again, where a copy on the heap stayed for as long as Seek ran.
+enum Bytes {
+    Heap(Vec<u8>),
+    Map(memmap2::Mmap),
+}
+
+impl std::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Bytes::Heap(v) => v,
+            Bytes::Map(m) => m,
+        }
+    }
+}
+
+/// Where each part of the index starts in [`Bytes`]. Tables of little-endian
+/// numbers, then the texts they point into (see [`Parts::write`]).
+#[derive(Clone, Copy)]
+struct Layout {
+    words: usize,
+    docs: usize,
+    /// `words + 1` offsets into `dict`: word `i` is `dict[o[i]..o[i + 1]]`. Sorted words.
+    word_offs: usize,
+    /// `words + 1` offsets into `post`, the same way.
+    post_offs: usize,
+    /// `docs + 1` offsets into `paths`.
+    doc_offs: usize,
+    /// `docs` modification times, 8 bytes each.
+    mtimes: usize,
+    /// (start, length) of the three blobs.
+    dict: (usize, usize),
+    paths: (usize, usize),
+    post: (usize, usize),
+}
+
 pub struct ContentIndex {
-    dict: Vec<Box<str>>,
-    offs: Vec<u32>,
-    post: Vec<u8>,
-    pub docs: Vec<Doc>,
+    data: Bytes,
+    lay: Layout,
 }
 
 /// Lowercase alphanumeric part of a query term, if long enough to search contents.
@@ -650,24 +725,67 @@ pub fn content_term(t: &str) -> Option<String> {
 
 impl ContentIndex {
     pub fn len(&self) -> usize {
-        self.docs.len()
+        self.lay.docs
     }
 
     pub fn is_empty(&self) -> bool {
-        self.docs.is_empty()
+        self.lay.docs == 0
     }
 
+    /// Private memory held. A mapped file is not: the OS owns those pages.
     pub fn memory_bytes(&self) -> usize {
-        self.post.capacity() + self.offs.capacity() * 4 + self.dict.iter().map(|w| w.len() + 16).sum::<usize>() + self.docs.iter().map(|d| d.path.len() + 32).sum::<usize>()
+        match &self.data {
+            Bytes::Heap(v) => v.capacity(),
+            Bytes::Map(_) => 0,
+        }
+    }
+
+    // Every read below is checked against the block and gives nothing when it
+    // does not fit: the file is not verified when mapped (that would read all of
+    // it), so a damaged one must give wrong answers at worst, never a panic.
+
+    fn offset(&self, table: usize, i: usize) -> usize {
+        let at = table + 4 * i;
+        self.data.get(at..at + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+    }
+
+    /// Entry `i` of a blob, by its offset table.
+    fn span(&self, table: usize, i: usize, blob: (usize, usize)) -> &[u8] {
+        let (a, b) = (self.offset(table, i), self.offset(table, i + 1));
+        if a <= b && b <= blob.1 {
+            self.data.get(blob.0 + a..blob.0 + b).unwrap_or(&[])
+        } else {
+            &[]
+        }
+    }
+
+    fn word(&self, i: usize) -> &[u8] {
+        self.span(self.lay.word_offs, i, self.lay.dict)
+    }
+
+    /// Path of document `d`; empty if `d` is out of range or the file is damaged.
+    pub fn doc_path(&self, d: u32) -> &str {
+        if d as usize >= self.lay.docs {
+            return "";
+        }
+        std::str::from_utf8(self.span(self.lay.doc_offs, d as usize, self.lay.paths)).unwrap_or("")
+    }
+
+    pub fn doc_mtime(&self, d: u32) -> i64 {
+        let at = self.lay.mtimes + 8 * d as usize;
+        if d as usize >= self.lay.docs {
+            return 0;
+        }
+        self.data.get(at..at + 8).map_or(0, |b| i64::from_le_bytes(b.try_into().unwrap()))
     }
 
     fn postings(&self, tid: usize, out: &mut Vec<u32>) {
-        let mut r = Reader { d: &self.post[self.offs[tid] as usize..self.offs[tid + 1] as usize], p: 0 };
+        let mut r = Reader { d: self.span(self.lay.post_offs, tid, self.lay.post), p: 0 };
         let mut doc = 0u32;
         while r.p < r.d.len() {
             match r.varint() {
                 Some(d) => {
-                    doc += d as u32;
+                    doc = doc.wrapping_add(d as u32);
                     out.push(doc);
                 }
                 None => break,
@@ -679,9 +797,19 @@ impl ContentIndex {
     pub fn query(&self, terms: &[String], limit: usize) -> (usize, Vec<u32>) {
         let mut acc: Option<Vec<u32>> = None;
         for t in terms {
-            let lo = self.dict.partition_point(|w| w.as_ref() < t.as_str());
+            let t = t.as_bytes();
+            // First word not before the term: the words that start with it follow.
+            let (mut lo, mut hi) = (0, self.lay.words);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if self.word(mid) < t {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
             let mut docs = Vec::new();
-            for tid in (lo..self.dict.len()).take_while(|&i| self.dict[i].starts_with(t.as_str())).take(MAX_TOKENS_PER_TERM) {
+            for tid in (lo..self.lay.words).take_while(|&i| self.word(i).starts_with(t)).take(MAX_TOKENS_PER_TERM) {
                 self.postings(tid, &mut docs);
             }
             docs.sort_unstable();
@@ -695,7 +823,7 @@ impl ContentIndex {
             }
         }
         let mut v = acc.unwrap_or_default();
-        v.retain(|&d| (d as usize) < self.docs.len()); // a damaged index file must not index past the end
+        v.retain(|&d| (d as usize) < self.lay.docs); // a damaged index file must not index past the end
         let total = v.len();
         v.truncate(limit);
         (total, v)
@@ -711,8 +839,20 @@ impl ContentIndex {
             }
             Ok(())
         })
+        .and_then(ContentIndex::from_parts)
         .expect("in-memory build cannot fail")
     }
+}
+
+/// What [`build_postings`] produces, before it is laid out as an index.
+struct Parts<'a> {
+    words: &'a Interner,
+    /// Ids of the words in use, sorted by word.
+    order: Vec<u32>,
+    /// `order.len() + 1` offsets into `post`.
+    offs: Vec<u32>,
+    post: Vec<u8>,
+    docs: Vec<Doc>,
 }
 
 /// Turn documents (each a list of unique word ids) into the index. `pass` is called
@@ -722,7 +862,7 @@ impl ContentIndex {
 /// Something that hands over every document (with its word ids) once per call.
 type Pass<'a> = dyn FnMut(&mut dyn FnMut(&Doc, &[u32])) -> std::io::Result<()> + 'a;
 
-fn build_postings(words: &Interner, mut pass: impl FnMut(&mut dyn FnMut(&Doc, &[u32])) -> std::io::Result<()>) -> std::io::Result<ContentIndex> {
+fn build_postings(words: &Interner, mut pass: impl FnMut(&mut dyn FnMut(&Doc, &[u32])) -> std::io::Result<()>) -> std::io::Result<Parts<'_>> {
     let n = words.len();
     // Pass 1: how many documents use each word; keep the documents that have words.
     let mut count = vec![0u32; n];
@@ -799,8 +939,7 @@ fn build_postings(words: &Interner, mut pass: impl FnMut(&mut dyn FnMut(&Doc, &[
     if docs2 as usize != out_docs.len() || docs3 as usize != out_docs.len() || cursor.iter().zip(&offs[1..]).any(|(c, o)| c != o) {
         return Err(std::io::Error::other("documents changed between passes"));
     }
-    let dict: Vec<Box<str>> = order.iter().map(|&w| Box::from(words.get(w))).collect();
-    Ok(ContentIndex { dict, offs, post, docs: out_docs })
+    Ok(Parts { words, order, offs, post, docs: out_docs })
 }
 
 fn varint_len(v: u64) -> u32 {
@@ -866,96 +1005,122 @@ fn intersect(a: &[u32], b: &[u32]) -> Vec<u32> {
 }
 
 const INDEX_MAGIC: &[u8; 8] = b"SEEKCIX\0";
-const INDEX_VERSION: u32 = 1;
+/// 2: fixed-width tables, so the file can be searched where it is mapped.
+const INDEX_VERSION: u32 = 2;
+const INDEX_HEAD: usize = 56;
 
-impl ContentIndex {
-    /// Write the finished index (what search needs, nothing else), for the
-    /// separate document-reading process to hand over to the app.
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let tmp = path.with_extension("idx.tmp");
-        let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
-        let mut head = Vec::new();
+impl Parts<'_> {
+    /// The index file: header (magic, version, five counts), the offset tables,
+    /// the modification times, then the words, the paths and the postings.
+    fn write(&self, f: &mut impl Write) -> std::io::Result<()> {
+        let too_big = || std::io::Error::other("document index over 4 GB");
+        let table = |lens: &mut dyn Iterator<Item = usize>| -> std::io::Result<Vec<u8>> {
+            let (mut out, mut at) = (Vec::new(), 0u64);
+            out.extend_from_slice(&0u32.to_le_bytes());
+            for l in lens {
+                at += l as u64;
+                out.extend_from_slice(&u32::try_from(at).map_err(|_| too_big())?.to_le_bytes());
+            }
+            Ok(out)
+        };
+        let word_offs = table(&mut self.order.iter().map(|&w| self.words.get(w).len()))?;
+        let doc_offs = table(&mut self.docs.iter().map(|d| d.path.len()))?;
+        let last = |t: &[u8]| u32::from_le_bytes(t[t.len() - 4..].try_into().unwrap()) as u64;
+        let mut head = Vec::with_capacity(INDEX_HEAD);
         head.extend_from_slice(INDEX_MAGIC);
         head.extend_from_slice(&INDEX_VERSION.to_le_bytes());
-        put_varint(&mut head, self.dict.len() as u64);
+        head.extend_from_slice(&0u32.to_le_bytes());
+        for n in [self.order.len() as u64, self.docs.len() as u64, last(&word_offs), last(&doc_offs), self.post.len() as u64] {
+            head.extend_from_slice(&n.to_le_bytes());
+        }
         f.write_all(&head)?;
-        let mut buf = Vec::with_capacity(1 << 16);
-        for w in &self.dict {
-            put_str(&mut buf, w);
-            if buf.len() > 1 << 15 {
-                f.write_all(&buf)?;
-                buf.clear();
-            }
-        }
+        f.write_all(&word_offs)?;
         for &o in &self.offs {
-            put_varint(&mut buf, o as u64);
-            if buf.len() > 1 << 15 {
-                f.write_all(&buf)?;
-                buf.clear();
-            }
+            f.write_all(&o.to_le_bytes())?;
         }
-        put_varint(&mut buf, self.post.len() as u64);
-        f.write_all(&buf)?;
-        buf.clear();
-        f.write_all(&self.post)?;
-        put_varint(&mut buf, self.docs.len() as u64);
+        f.write_all(&doc_offs)?;
         for d in &self.docs {
-            put_str(&mut buf, &d.path);
-            buf.extend_from_slice(&d.mtime.to_le_bytes());
-            if buf.len() > 1 << 15 {
-                f.write_all(&buf)?;
-                buf.clear();
-            }
+            f.write_all(&d.mtime.to_le_bytes())?;
         }
-        f.write_all(&buf)?;
+        for &w in &self.order {
+            f.write_all(self.words.get(w).as_bytes())?;
+        }
+        for d in &self.docs {
+            f.write_all(d.path.as_bytes())?;
+        }
+        f.write_all(&self.post)
+    }
+
+    /// Write the index file, for the separate document-reading process to hand
+    /// over to the app. Straight to disk: no second copy of the postings.
+    fn save(&self, path: &Path) -> std::io::Result<()> {
+        let tmp = path.with_extension("idx.tmp");
+        let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
+        self.write(&mut f)?;
         f.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         std::fs::rename(&tmp, path)
     }
+}
 
-    /// Read what [`save`](Self::save) wrote; `None` if missing or damaged. Every
-    /// count is checked against the file size and every posting range against
-    /// the postings, so a damaged file can't cause a panic later.
-    pub fn load(path: &Path) -> Option<ContentIndex> {
-        let data = std::fs::read(path).ok()?;
-        let mut r = Reader { d: &data, p: 0 };
+impl Layout {
+    /// `None` unless the header is ours and the parts it announces fill the block exactly.
+    fn parse(data: &[u8]) -> Option<Layout> {
+        let mut r = Reader { d: data, p: 0 };
         if r.take(8)? != INDEX_MAGIC || r.u32()? != INDEX_VERSION {
             return None;
         }
-        let nwords = r.varint()? as usize;
-        if nwords > data.len() {
+        r.u32()?;
+        let mut n = || usize::try_from(r.u64()?).ok().filter(|&v| v <= data.len());
+        let (words, docs, dict_len, paths_len, post_len) = (n()?, n()?, n()?, n()?, n()?);
+        let mut at = INDEX_HEAD;
+        let mut part = |len: usize| {
+            let start = at;
+            at = at.checked_add(len)?;
+            Some(start)
+        };
+        let lay = Layout {
+            words,
+            docs,
+            word_offs: part((words + 1).checked_mul(4)?)?,
+            post_offs: part((words + 1).checked_mul(4)?)?,
+            doc_offs: part((docs + 1).checked_mul(4)?)?,
+            mtimes: part(docs.checked_mul(8)?)?,
+            dict: (part(dict_len)?, dict_len),
+            paths: (part(paths_len)?, paths_len),
+            post: (part(post_len)?, post_len),
+        };
+        (at == data.len()).then_some(lay)
+    }
+}
+
+impl ContentIndex {
+    fn from_bytes(data: Bytes) -> Option<ContentIndex> {
+        let lay = Layout::parse(&data)?;
+        Some(ContentIndex { data, lay })
+    }
+
+    fn from_parts(p: Parts) -> std::io::Result<ContentIndex> {
+        let mut bytes = Vec::new();
+        p.write(&mut bytes)?;
+        ContentIndex::from_bytes(Bytes::Heap(bytes)).ok_or_else(|| std::io::Error::other("index layout"))
+    }
+
+    /// Map the file [`Parts::save`] wrote; `None` if missing, from another version,
+    /// or not the size its header says. Nothing else is read here, so opening a
+    /// 250 MB index is instant; see the checked reads above for damaged contents.
+    ///
+    /// The file must not be replaced or shortened while it is mapped (Windows
+    /// refuses both). Each build therefore writes a new file; see the engine.
+    pub fn load(path: &Path) -> Option<ContentIndex> {
+        let f = std::fs::File::open(path).ok()?;
+        if f.metadata().ok()?.len() < INDEX_HEAD as u64 {
             return None;
         }
-        let mut dict = Vec::with_capacity(nwords);
-        for _ in 0..nwords {
-            dict.push(Box::<str>::from(r.str()?));
-        }
-        let mut offs = Vec::with_capacity(nwords + 1);
-        for _ in 0..=nwords {
-            offs.push(u32::try_from(r.varint()?).ok()?);
-        }
-        let npost = r.varint()? as usize;
-        let post_at = r.p;
-        r.take(npost)?;
-        if offs.windows(2).any(|w| w[0] > w[1]) || offs.last().is_some_and(|&l| l as usize > npost) {
-            return None;
-        }
-        let ndocs = r.varint()? as usize;
-        if ndocs > data.len() {
-            return None;
-        }
-        let mut docs = Vec::with_capacity(ndocs);
-        for _ in 0..ndocs {
-            let path = r.str()?.to_string();
-            let mtime = r.i64()?;
-            docs.push(Doc { path, mtime });
-        }
-        // The postings are most of the file: keep them in the buffer that was read
-        // (moved to the front) instead of copying, so loading needs no second copy.
-        let mut post = data;
-        post.truncate(post_at + npost);
-        post.drain(..post_at);
-        post.shrink_to_fit();
-        Some(ContentIndex { dict, offs, post, docs })
+        // SAFETY: the mapping is read-only and private to this process. Seek writes
+        // an index file once, under another name, and renames it into place; it
+        // never writes to one afterwards.
+        let map = unsafe { memmap2::Mmap::map(&f) }.ok()?;
+        ContentIndex::from_bytes(Bytes::Map(map))
     }
 }
 
@@ -1185,10 +1350,7 @@ pub fn read_doc_list(path: &Path) -> Option<Vec<Doc>> {
 pub fn run_worker(list: &Path, cache: &Path, out: &Path) -> bool {
     let Some(files) = read_doc_list(list) else { return false };
     let (cancel, progress) = (AtomicBool::new(false), AtomicUsize::new(0));
-    match build_index(files, cache, &cancel, &progress) {
-        Some(ci) => ci.save(out).is_ok(),
-        None => false,
-    }
+    build_with(files, cache, &cancel, &progress, |p| p.save(out)).is_some()
 }
 
 /// Extract (or reuse cached) text for `files` and build the index.
@@ -1199,6 +1361,12 @@ pub fn run_worker(list: &Path, cache: &Path, out: &Path) -> bool {
 /// and the index is then built from that file (see [`build_postings`]). The
 /// previous cache is kept as raw bytes and decoded per document when reused.
 pub fn build_index(files: Vec<Doc>, cache: &Path, cancel: &AtomicBool, progress: &AtomicUsize) -> Option<ContentIndex> {
+    build_with(files, cache, cancel, progress, ContentIndex::from_parts)
+}
+
+/// [`build_index`], with what to make of the result left to `finish`: an index in
+/// memory, or the index file.
+fn build_with<T>(files: Vec<Doc>, cache: &Path, cancel: &AtomicBool, progress: &AtomicUsize, finish: impl FnOnce(Parts) -> std::io::Result<T>) -> Option<T> {
     let old = OldCache::open(cache);
     let threads = (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) / 4).max(1);
     // Large stacks: deeply nested PDFs recurse deeply in the parser, and a stack
@@ -1293,8 +1461,8 @@ pub fn build_index(files: Vec<Doc>, cache: &Path, cancel: &AtomicBool, progress:
     if let Err(e) = out.finish(&words).and_then(|_| std::fs::rename(&tmp, cache)) {
         return fail("save", e);
     }
-    match build_postings(&words, |visit| read_records(cache, visit)) {
-        Ok(ci) => Some(ci),
+    match build_postings(&words, |visit| read_records(cache, visit)).and_then(finish) {
+        Ok(done) => Some(done),
         Err(e) => {
             log::warn!("building the document index from {}: {e}", cache.display());
             None
@@ -1433,12 +1601,53 @@ mod tests {
         assert!(run_worker(&list, &cache, &out));
         let ci = ContentIndex::load(&out).unwrap();
         assert_eq!(ci.query(&["zanz".into()], 10), (1, vec![0]));
-        assert_eq!(ci.docs[0].mtime, 7);
+        assert_eq!((ci.doc_mtime(0), ci.doc_path(0)), (7, files[0].path.as_str()));
+        assert_eq!(ci.memory_bytes(), 0, "mapped, not copied");
         // Damaged files are refused, not trusted.
         let mut bytes = std::fs::read(&out).unwrap();
         bytes.truncate(bytes.len() - 3);
         std::fs::write(&out, &bytes).unwrap();
         assert!(ContentIndex::load(&out).is_none());
+    }
+
+    #[test]
+    fn damaged_index_never_panics() {
+        let mk = |s: &str| {
+            let mut v = Vec::new();
+            tokenize(s, &mut v);
+            v
+        };
+        let good =
+            ContentIndex::build(vec![(doc("/a/one.md"), mk("quarterly invoice for acme")), (doc("/a/two.md"), mk("inventory list for acme")), (doc("/a/three.md"), mk("zebra"))]);
+        let bytes = good.data.to_vec();
+        let terms = |ci: &ContentIndex| {
+            for t in ["acme", "inv", "z", "quarterly", "zzz"] {
+                let (_, docs) = ci.query(&[t.to_string()], 10);
+                for d in docs.into_iter().chain([0, 1, 2, 3, u32::MAX]) {
+                    let _ = (ci.doc_path(d), ci.doc_mtime(d));
+                }
+            }
+        };
+        // Every byte wrong in turn, and every length: refused, or wrong answers, never a panic.
+        for i in 0..bytes.len() {
+            for flip in [0xFF, 0x01, 0x80] {
+                let mut b = bytes.clone();
+                b[i] ^= flip;
+                if let Some(ci) = ContentIndex::from_bytes(Bytes::Heap(b)) {
+                    terms(&ci);
+                }
+            }
+            assert!(ContentIndex::from_bytes(Bytes::Heap(bytes[..i].to_vec())).is_none(), "cut at {i}");
+        }
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(ContentIndex::from_bytes(Bytes::Heap(longer)).is_none());
+        // Counts that would overflow when multiplied.
+        let mut huge = bytes.clone();
+        huge[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(ContentIndex::from_bytes(Bytes::Heap(huge)).is_none());
+        assert_eq!(good.query(&["acme".into()], 10), (2, vec![0, 1]));
+        assert_eq!((good.doc_path(2), good.doc_path(9)), ("/a/three.md", ""));
     }
 
     #[test]
@@ -1602,5 +1811,37 @@ mod tests {
             assert!(indexable(e), "{e}");
         }
         assert!(!indexable("xlsb"));
+    }
+
+    #[test]
+    fn over_the_limit_the_newest_documents_win() {
+        let mtimes = [50i64, 10, 90, 30, 90, 70];
+        let mut got = Vec::new();
+        let left = newest(0..6u32, |id| mtimes[id as usize], |id| got.push(id), 3);
+        assert_eq!((left, got), (3, vec![2, 4, 5]), "the three newest, in index order");
+        let mut got = Vec::new();
+        assert_eq!(newest(0..6u32, |id| mtimes[id as usize], |id| got.push(id), 10), 0);
+        assert_eq!(got, vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(newest(std::iter::empty(), |_| 0, |_| {}, 3), 0);
+    }
+
+    #[test]
+    fn secrets_are_never_read() {
+        assert!(!indexable("env"));
+        for p in [
+            "/home/a/app/.env",
+            r"C:\Users\a\app\prod.ENV",
+            "/a/.env.local",
+            "/a/Passwords.txt",
+            r"C:\x\Wachtwoorden 2026.docx",
+            "/home/a/.aws/config.json",
+            r"C:\Users\a\.SSH\notes.txt",
+            "/a/client_secret.json",
+        ] {
+            assert!(secret(p), "{p}");
+        }
+        for p in ["/home/a/notes.md", "/a/environment.md", r"C:\Users\a\ssh\readme.txt", "/a/.envrc.md"] {
+            assert!(!secret(p), "{p}");
+        }
     }
 }
