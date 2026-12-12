@@ -7,6 +7,8 @@
 //! 4. rare extras (ancestor terms, path terms) only for multi-word or `a/b` queries.
 //!
 //! A word like `.pdf` is an extension filter, not a name term (see [`ParsedQuery::exts`]).
+//! `-backup` leaves out everything with "backup" in its name or folder; `/inv.*\.pdf$/` is a
+//! regular expression on the name (only with the setting on).
 
 use crate::index::{Index, Meta, F_DELETED, F_HIDDEN, F_ROOT, NO_PARENT};
 use crate::types::{Kind, Scope};
@@ -40,8 +42,18 @@ pub struct ParsedQuery {
     pub exts: Vec<String>,
     /// Bitmask of each extension filter, for the prefilter.
     ext_masks: Vec<u64>,
+    /// Lowercase words that must not appear in the name or any folder above it (`-backup`).
+    pub excludes: Vec<String>,
+    /// Regular expressions the name must match (`/inv.*\.pdf$/`), case-insensitive.
+    pub regexes: Vec<regex::Regex>,
+    /// A regular expression that doesn't compile: nothing matches until it is fixed.
+    pub bad_regex: bool,
     pub fuzzy: bool,
 }
+
+/// Compiled size cap: a hostile pattern can't make a huge automaton (the regex crate runs
+/// in linear time, so matching itself can't blow up).
+const REGEX_SIZE: usize = 1 << 20;
 
 /// `.pdf`, `.tar`, `.7z`: a dot followed by 1–10 letters or digits.
 fn ext_token(tok: &str) -> Option<String> {
@@ -61,12 +73,21 @@ pub fn ext_of(name: &str) -> &str {
 const EXT_EXACT: i32 = 10;
 
 impl ParsedQuery {
-    pub fn parse(q: &str, fuzzy: bool) -> ParsedQuery {
+    /// `regex`: words wrapped in slashes are regular expressions (otherwise `/docs/` is a folder).
+    pub fn parse(q: &str, fuzzy: bool, regex: bool) -> ParsedQuery {
         let mut terms = Vec::new();
         let mut path_terms = Vec::new();
         let mut exts: Vec<String> = Vec::new();
+        let (mut excludes, mut regexes, mut bad_regex) = (Vec::new(), Vec::new(), false);
         for tok in q.split_whitespace() {
-            if let Some(e) = ext_token(tok) {
+            if regex && tok.len() > 2 && tok.starts_with('/') && tok.ends_with('/') {
+                match regex::RegexBuilder::new(&tok[1..tok.len() - 1]).case_insensitive(true).size_limit(REGEX_SIZE).build() {
+                    Ok(r) => regexes.push(r),
+                    Err(_) => bad_regex = true,
+                }
+            } else if let Some(w) = tok.strip_prefix('-').filter(|w| !w.is_empty()) {
+                excludes.push(w.to_lowercase());
+            } else if let Some(e) = ext_token(tok) {
                 if !exts.contains(&e) {
                     exts.push(e);
                 }
@@ -85,11 +106,28 @@ impl ParsedQuery {
             }
         }
         let ext_masks = exts.iter().map(|e| crate::index::query_mask(e)).collect();
-        ParsedQuery { terms, path_terms, exts, ext_masks, fuzzy }
+        ParsedQuery { terms, path_terms, exts, ext_masks, excludes, regexes, bad_regex, fuzzy }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.terms.is_empty() && self.path_terms.is_empty() && self.exts.is_empty()
+        self.terms.is_empty() && self.path_terms.is_empty() && self.exts.is_empty() && self.excludes.is_empty() && self.regexes.is_empty() && !self.bad_regex
+    }
+
+    /// Passes the regular expressions? (Always, without any.)
+    pub fn regex_ok(&self, name: &str) -> bool {
+        regexes_ok(self, &self.regexes, name)
+    }
+
+    /// Contains `path` an excluded word? For results outside the index (apps, history, documents).
+    pub fn excluded(&self, path: &str) -> bool {
+        !self.excludes.is_empty() && {
+            let p = path.to_lowercase();
+            self.excludes.iter().any(|e| p.contains(e.as_str()))
+        }
+    }
+
+    fn same_filters(&self, prev: &ParsedQuery) -> bool {
+        self.excludes == prev.excludes && self.bad_regex == prev.bad_regex && self.regexes.iter().map(|r| r.as_str()).eq(prev.regexes.iter().map(|r| r.as_str()))
     }
 
     /// Passes the extension filters? `is_file`: folders and apps have no extension to match.
@@ -122,7 +160,8 @@ impl ParsedQuery {
     /// An extension filter that grows (`.pd` → `.pdf`) also narrows, as long as the set of
     /// filters keeps its size (a second filter widens the OR) and terms are unchanged.
     pub fn refines(&self, prev: &ParsedQuery) -> bool {
-        if self.fuzzy != prev.fuzzy || self.path_terms != prev.path_terms || self.terms.len() != prev.terms.len() || self.exts.len() != prev.exts.len() {
+        if !self.same_filters(prev) || self.fuzzy != prev.fuzzy || self.path_terms != prev.path_terms || self.terms.len() != prev.terms.len() || self.exts.len() != prev.exts.len()
+        {
             return false;
         }
         // Dotfile matching only applies without terms; switching between the two is not a refinement.
@@ -144,6 +183,10 @@ impl ParsedQuery {
         k.extend(self.path_terms.iter().map(|s| s.as_str()));
         let exts: Vec<String> = self.exts.iter().map(|e| format!(".{e}")).collect();
         k.extend(exts.iter().map(|s| s.as_str()));
+        let excl: Vec<String> = self.excludes.iter().map(|e| format!("-{e}")).collect();
+        k.extend(excl.iter().map(|s| s.as_str()));
+        let res: Vec<String> = self.regexes.iter().map(|r| format!("/{}/", r.as_str())).collect();
+        k.extend(res.iter().map(|s| s.as_str()));
         k.join("\u{1f}")
     }
 }
@@ -194,6 +237,11 @@ pub(crate) fn scope_allows(m: &Meta, scope: Scope, recent_cutoff: i64) -> bool {
         Scope::Recent => m.mtime >= recent_cutoff,
         Scope::App => false,
     }
+}
+
+/// `own`: this thread's copy of `q.regexes` (a shared `Regex` makes threads wait on its cache).
+fn regexes_ok(q: &ParsedQuery, own: &[regex::Regex], name: &str) -> bool {
+    !q.bad_regex && own.iter().all(|r| r.is_match(name))
 }
 
 fn contains_ci(hay: &str, needle_lower: &str) -> bool {
@@ -270,7 +318,7 @@ impl Index {
     }
 
     #[inline]
-    fn score_one(&self, id: u32, q: &ParsedQuery, o: &SearchOpts, m: &mut Matcher, buf: &mut Vec<char>) -> Option<i32> {
+    fn score_one(&self, id: u32, q: &ParsedQuery, o: &SearchOpts, m: &mut Matcher, buf: &mut Vec<char>, res: &[regex::Regex]) -> Option<i32> {
         let meta = &self.meta[id as usize];
         if meta.flags & (F_DELETED | F_ROOT) != 0 || !scope_allows(meta, o.scope, o.recent_cutoff) {
             return None;
@@ -308,6 +356,9 @@ impl Index {
         if !q.path_terms.is_empty() && !self.dir_matches(id, &q.path_terms) {
             return None;
         }
+        if !regexes_ok(q, res, name) || q.excludes.iter().any(|e| contains_ci(name, e) || self.ancestor_contains(meta.parent, e)) {
+            return None;
+        }
         total += name_bonus(name, q);
         if meta.kind == Kind::Folder as u8 {
             total += FOLDER_BONUS;
@@ -329,8 +380,8 @@ impl Index {
         let parts: Vec<Option<ChunkOut>> = (0..n_chunks)
             .into_par_iter()
             .map_init(
-                || (matcher(), Vec::<char>::new()),
-                |(m, buf), ci| {
+                || (matcher(), Vec::<char>::new(), q.regexes.clone()),
+                |(m, buf, res), ci| {
                     if cancel.load(Ordering::Relaxed) != gen {
                         return None;
                     }
@@ -339,7 +390,7 @@ impl Index {
                     let mut top: Vec<(i32, u32)> = Vec::new();
                     let mut ids: Vec<u32> = Vec::new();
                     let mut visit = |id: u32| {
-                        if let Some(s) = self.score_one(id, q, o, m, buf) {
+                        if let Some(s) = self.score_one(id, q, o, m, buf, res) {
                             ids.push(id);
                             top.push((s, id));
                             if top.len() >= k * 4 {
@@ -404,6 +455,12 @@ pub fn highlight_name(name: &str, q: &ParsedQuery, m: &mut Matcher) -> Vec<u32> 
     for t in &q.terms {
         t.atom.indices(hay, m, &mut out);
     }
+    for r in &q.regexes {
+        for f in r.find_iter(name) {
+            let start = name[..f.start()].chars().count() as u32;
+            out.extend(start..start + f.as_str().chars().count() as u32);
+        }
+    }
     out.sort_unstable();
     out.dedup();
     out
@@ -412,7 +469,7 @@ pub fn highlight_name(name: &str, q: &ParsedQuery, m: &mut Matcher) -> Vec<u32> 
 /// Score a name that is not in the index (apps, history) the same way.
 /// `is_file`: see [`ParsedQuery::ext_filter`].
 pub fn score_name(name: &str, q: &ParsedQuery, is_file: bool, m: &mut Matcher) -> Option<i32> {
-    if q.terms.is_empty() {
+    if q.terms.is_empty() && q.regexes.is_empty() || !q.regex_ok(name) || q.excluded(name) {
         return None;
     }
     let ext_bonus = q.ext_filter(name, is_file)?;
@@ -475,7 +532,7 @@ mod tests {
     }
 
     fn run(idx: &Index, q: &str, scope: Scope, fuzzy: bool) -> Vec<String> {
-        let q = ParsedQuery::parse(q, fuzzy);
+        let q = ParsedQuery::parse(q, fuzzy, true);
         let o = SearchOpts { scope, recent_cutoff: 50, now: 200, candidates: None, k: 50 };
         let cancel = AtomicU64::new(1);
         let r = idx.search(&q, &o, &cancel, 1).unwrap();
@@ -521,12 +578,46 @@ mod tests {
         // A dot inside a word is still a name search.
         assert!(run(&idx, "list.md", Scope::All, true).contains(&"invite-list.md".to_string()));
         // Typing the extension on narrows incrementally; adding a second one does not.
-        let p = |q: &str| ParsedQuery::parse(q, true);
+        let p = |q: &str| ParsedQuery::parse(q, true, true);
         assert!(p("inv .pdf").refines(&p("inv .pd")));
         assert!(p(".pdf").refines(&p(".p")));
         assert!(!p("inv .pdf .md").refines(&p("inv .pdf")));
         assert!(!p("inv .pdf").refines(&p("inv")));
         assert!(!p("invo .pdf").refines(&p("inv .pd")));
+    }
+
+    #[test]
+    fn exclude_and_regex() {
+        let mut idx = idx();
+        let docs = 1; // "Documents", see idx()
+        let bak = idx.push("backup", docs, Kind::Folder, 0, false, false);
+        idx.push("Invoice-2026-11.pdf", bak, Kind::File, 0, false, false);
+        idx.finish();
+        let sorted = |q: &str| {
+            let mut v = run(&idx, q, Scope::All, true);
+            v.sort();
+            v
+        };
+        // The copy in the backup folder is left out, by its folder name; so are names.
+        assert!(sorted("invoice .pdf").len() == 2 && sorted("invoice .pdf -backup") == vec!["Invoice-2026-11.pdf"]);
+        assert!(!sorted("inv -LIST").contains(&"invite-list.md".to_string()));
+        // An exclude alone still searches (everything but that).
+        assert!(!sorted("-inv").iter().any(|n| n.to_lowercase().contains("inv")));
+        // A regular expression on the name, case-insensitive; with other words too.
+        assert_eq!(sorted(r"/^inv.*\.pdf$/"), vec!["Invisible files guide.pdf", "Invoice-2026-11.pdf", "Invoice-2026-11.pdf"]);
+        assert_eq!(sorted(r"guide /\.PDF$/"), vec!["Invisible files guide.pdf"]);
+        // A broken one finds nothing (rather than everything); without the setting it is a folder search.
+        assert!(sorted("/inv(/").is_empty());
+        let q = ParsedQuery::parse("/docs/", true, false);
+        assert!(q.regexes.is_empty() && q.path_terms == vec!["docs"]);
+        // Highlight follows the regex match.
+        let mut m = matcher();
+        assert_eq!(to_ranges(&highlight_name("Invoice.pdf", &ParsedQuery::parse("/voi/", true, true), &mut m)), vec![[2, 5]]);
+        // Changing an exclude or regex is never a refinement of the previous results.
+        let p = |q: &str| ParsedQuery::parse(q, true, true);
+        assert!(!p("inv -backup").refines(&p("inv -back")));
+        assert!(!p("inv /a/").refines(&p("inv")));
+        assert!(p("invo -backup").refines(&p("inv -backup")));
     }
 
     #[test]
@@ -558,27 +649,27 @@ mod tests {
     fn refinement_matches_full_search() {
         let i = idx();
         let cancel = AtomicU64::new(1);
-        let q1 = ParsedQuery::parse("in", true);
+        let q1 = ParsedQuery::parse("in", true, true);
         let o = SearchOpts { scope: Scope::All, recent_cutoff: 0, now: 0, candidates: None, k: 50 };
         let r1 = i.search(&q1, &o, &cancel, 1).unwrap();
-        let q2 = ParsedQuery::parse("invo", true);
+        let q2 = ParsedQuery::parse("invo", true, true);
         assert!(q2.refines(&q1));
         let refined = i.search(&q2, &SearchOpts { candidates: Some(&r1.ids), ..o }, &cancel, 1).unwrap();
         let full = i.search(&q2, &SearchOpts { candidates: None, ..o }, &cancel, 1).unwrap();
         assert_eq!(refined.top, full.top);
-        assert!(!ParsedQuery::parse("in x", true).refines(&q1));
+        assert!(!ParsedQuery::parse("in x", true, true).refines(&q1));
     }
 
     #[test]
     fn cancelled_search_returns_none() {
-        let q = ParsedQuery::parse("inv", true);
+        let q = ParsedQuery::parse("inv", true, true);
         let o = SearchOpts { scope: Scope::All, recent_cutoff: 0, now: 0, candidates: None, k: 50 };
         assert!(idx().search(&q, &o, &AtomicU64::new(2), 1).is_none());
     }
 
     #[test]
     fn highlight_ranges() {
-        let q = ParsedQuery::parse("inv", true);
+        let q = ParsedQuery::parse("inv", true, true);
         let mut m = matcher();
         let h = highlight_name("Invoice.pdf", &q, &mut m);
         assert_eq!(to_ranges(&h), vec![[0, 3]]);

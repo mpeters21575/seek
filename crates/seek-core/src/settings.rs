@@ -17,6 +17,8 @@ pub struct Settings {
     /// `compact` | `comfortable` | `roomy`
     pub density: String,
     pub fuzzy: bool,
+    /// Words wrapped in slashes are regular expressions (`/inv.*\.pdf$/`).
+    pub regex: bool,
     pub recency: bool,
     pub preview: bool,
     pub clear_on_close: bool,
@@ -67,6 +69,7 @@ impl Default for Settings {
             accent: "#f2b35a".into(),
             density: "comfortable".into(),
             fuzzy: true,
+            regex: true,
             recency: true,
             preview: true,
             clear_on_close: false,

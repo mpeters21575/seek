@@ -31,6 +31,9 @@
     { name: 'Invoice-2026-11.pdf', dir: '~/Desktop/to sort', kind: 'file', ext: 'PDF', size: '214 KB', mod: 'Yesterday' },
     { name: 'SetupTool.exe', dir: '~/Downloads', kind: 'file', ext: 'EXE', size: '4.1 MB', mod: 'Today, 08:02' },
     { name: 'Inventory.xlsx', dir: '~/Downloads', kind: 'file', ext: 'XLSX', size: '1.2 MB', mod: '1 Dec 2026' },
+    // For the Exclude pill: `inv -backup` drops these.
+    { name: 'invoices-backup.zip', dir: '~/Backup', kind: 'file', ext: 'ZIP', size: '18 MB', mod: '1 Nov 2026' },
+    { name: 'Inventory.xlsx', dir: '~/Backup/2025', kind: 'file', ext: 'XLSX', size: '1.1 MB', mod: '3 Jan 2026' },
   ].map((it) => ({ ...it, path: it.dir + '/' + it.name, bytes: toBytes(it.size) }));
   function toBytes(s) {
     const m = /^([\d.]+) (bytes|KB|MB|GB)$/.exec(s);
@@ -47,7 +50,7 @@
   const state = {
     settings: {
       hotkey: ['Ctrl', 'Space'], theme: 'dark', accent: '#f2b35a', density: 'comfortable',
-      fuzzy: true, recency: true, preview: true, clear_on_close: false, confirm_run: true, check_updates: true, group: 'none', icon: '', brand_name: '', custom_accent: '',
+      fuzzy: true, regex: true, recency: true, preview: true, clear_on_close: false, confirm_run: true, check_updates: true, group: 'none', icon: '', brand_name: '', custom_accent: '',
       index: { roots: ['~', 'D:\\'], skip: ['node_modules', '.git', 'bin/obj', '~/AppData/Local/Temp', '*.tmp'], contents: true, hidden: false, external: true, dir: '' },
     },
     settingsFile: '~\\AppData\\Roaming\\Seek\\settings.toml',
@@ -69,11 +72,22 @@
   async function invoke(cmd, args = {}) {
     switch (cmd) {
       case 'search': {
-        const q = args.q.trim().toLowerCase();
+        // The engine's query words, roughly: `-x` leaves out, `.pdf` is a type, `/re/` a regex.
+        const words = args.q.trim().split(/\s+/).filter(Boolean);
+        const isRe = (w) => state.settings.regex && w.length > 2 && w.startsWith('/') && w.endsWith('/');
+        const res = words.filter(isRe).map((w) => { try { return new RegExp(w.slice(1, -1), 'i'); } catch { return /$^/; } });
+        const plain = words.filter((w) => !isRe(w)).map((w) => w.toLowerCase());
+        const excl = plain.filter((w) => w.length > 1 && w[0] === '-').map((w) => w.slice(1));
+        const exts = plain.filter((w) => /^\.[a-z0-9]{1,10}$/.test(w)).map((w) => w.slice(1));
+        const terms = plain.filter((w) => !(w.length > 1 && w[0] === '-') && !/^\.[a-z0-9]{1,10}$/.test(w));
+        const q = terms[0] || '';
         const list = items.filter((it) => {
           if (args.scope === 'recent' && !/Today|Yesterday/.test(it.mod)) return false;
           if (args.scope !== 'all' && args.scope !== 'recent' && it.kind !== args.scope) return false;
-          return !q || it.name.toLowerCase().includes(q) || it.dir.toLowerCase().includes(q);
+          const hay = (it.name + ' ' + it.dir).toLowerCase();
+          return terms.every((t) => hay.includes(t)) && !excl.some((e) => hay.includes(e))
+            && (!exts.length || (it.kind === 'file' && exts.some((e) => it.ext.toLowerCase().startsWith(e))))
+            && res.every((r) => r.test(it.name));
         });
         // Same name and size: one result that lists every copy (as the engine does).
         const groups = new Map();
