@@ -23,6 +23,14 @@ pub struct RawEntry {
     pub link: bool,
 }
 
+impl RawEntry {
+    /// Walk into it? Not links (cycles, duplicates) and not `.git` (one result per repository).
+    #[inline]
+    fn enter(&self) -> bool {
+        self.is_dir && !self.link && !crate::rules::is_git(&self.name)
+    }
+}
+
 pub struct Node {
     pub entries: Vec<RawEntry>,
     /// `(position in entries, subtree)` for each folder walked.
@@ -56,7 +64,7 @@ pub fn walk(dir: &str, ctx: &WalkCtx) -> Node {
     if ctx.cancel.load(Ordering::Relaxed) {
         return Node { entries, children: Vec::new(), mtime: None };
     }
-    let subdirs: Vec<(u32, String)> = entries.iter().enumerate().filter(|(_, e)| e.is_dir && !e.link).map(|(i, e)| (i as u32, join(dir, &e.name))).collect();
+    let subdirs: Vec<(u32, String)> = entries.iter().enumerate().filter(|(_, e)| e.enter()).map(|(i, e)| (i as u32, join(dir, &e.name))).collect();
     let children = subdirs.into_par_iter().map(|(i, p)| (i, walk(&p, ctx))).collect();
     Node { entries, children, mtime: None }
 }
@@ -139,7 +147,7 @@ pub fn from_prior(id: u32, ctx: &WalkCtx, prior: &Prior) -> Node {
     for &k in prior.children(id) {
         let m = &prior.meta[k as usize];
         let is_dir = m.kind() == Kind::Folder;
-        if is_dir && !m.is(F_LINK) {
+        if is_dir && !m.is(F_LINK) && !crate::rules::is_git(prior.name(k)) {
             subdirs.push((entries.len() as u32, k));
         }
         entries.push(RawEntry { name: prior.name(k).to_string(), is_dir, mtime: m.mtime, size: m.size, hidden: m.is(F_HIDDEN), link: m.is(F_LINK) });
@@ -178,7 +186,7 @@ pub fn walk_quick(dir: &str, old: Option<u32>, ctx: &WalkCtx, prior: &Prior) -> 
     let subdirs: Vec<(u32, String, Option<u32>)> = entries
         .iter()
         .enumerate()
-        .filter(|(_, e)| e.is_dir && !e.link)
+        .filter(|(_, e)| e.enter())
         .map(|(i, e)| (i as u32, join(dir, &e.name), kept_olds[i].filter(|&k| prior.meta[k as usize].kind() == Kind::Folder)))
         .collect();
     let children = subdirs.into_par_iter().map(|(i, p, o)| (i, walk_quick(&p, o, ctx, prior))).collect();

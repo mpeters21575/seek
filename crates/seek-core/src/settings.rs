@@ -95,7 +95,7 @@ impl Default for IndexSettings {
             roots: vec!["~".into()],
             // Key stores are left out by name as well: a launcher should not be the
             // quickest way to somebody's private keys. Only for new installs; a saved list is kept as is.
-            skip: ["node_modules", ".git", "bin/obj", temp, "*.tmp", ".ssh", ".aws", "id_rsa*", "*.pem", "*.pfx", "*.kdbx"].map(String::from).to_vec(),
+            skip: ["node_modules", "bin/obj", temp, "*.tmp", ".ssh", ".aws", "id_rsa*", "*.pem", "*.pfx", "*.kdbx"].map(String::from).to_vec(),
             contents: true,
             hidden: false,
             // Off by default: "index only what I picked" must not quietly include D:, network shares and USB sticks.
@@ -155,6 +155,9 @@ impl Settings {
         }
         self.brand_name = self.brand_name.trim().chars().take(60).collect();
         self.index.dir = self.index.dir.trim().to_string();
+        // `.git` used to be a skip rule. It is built in now (one result per repository,
+        // never entered), so a saved rule would only hide every repository.
+        self.index.skip.retain(|r| !crate::rules::is_git(r.trim()));
         if !self.icon.is_empty() && !Path::new(&self.icon).is_file() {
             self.icon.clear();
         }
@@ -171,6 +174,7 @@ impl Settings {
         self.index.hidden.hash(&mut h);
         self.index.external.hash(&mut h);
         crate::persist::FORMAT_VERSION.hash(&mut h);
+        crate::rules::BUILT_IN_VERSION.hash(&mut h);
         h.finish()
     }
 }

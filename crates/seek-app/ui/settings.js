@@ -59,6 +59,7 @@
     branding: 'Show your own logo and company name at the top of the search window. The logo is also used as the tray icon.',
     sample: 'A small example of how the search window looks with your choices. It is not a setting itself.',
   };
+  const LOCK_SVG = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-label="Built in"><rect x="5" y="11" width="14" height="9" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg>';
   const INFO_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5"></path><circle cx="12" cy="7.6" r=".6" fill="currentColor"></circle></svg>';
   function info(id) {
     const i = el('span', 'info');
@@ -203,7 +204,12 @@
     // Redraw the chips only: the add field stays put, so typing focus survives saves.
     for (const c of $('skips').querySelectorAll('.chip')) c.remove();
     if (skipInput.parentNode !== $('skips')) $('skips').appendChild(skipInput);
+    // Built in, so it has a lock where the other chips have a remove button.
+    const git = el('span', 'chip locked', '.git contents');
+    git.title = 'Built in: each .git shows as one result and Seek never looks inside it';
+    git.insertAdjacentHTML('beforeend', LOCK_SVG);
     skipInput.before(
+      git,
       ...s.index.skip.map((k, i) => {
         const chip = el('span', 'chip', k);
         if ((st.lockedSkip || []).some((r) => r.trim().toLowerCase() === k.trim().toLowerCase())) {
