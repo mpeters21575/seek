@@ -26,7 +26,7 @@
         </button>
         <div class="group">
           <span class="label" data-info="presets">Presets</span>
-          <div class="wrap" id="presets"></div>
+          <div class="presets" id="presets"></div>
         </div>
       </section>
 
@@ -61,6 +61,7 @@
       <div class="toggles" id="index-opts"></div>
       <div class="foot">
         <div class="stats" id="stats"></div>
+        <div class="stats-note" id="stats-note"></div>
         <div class="reindex-box">
           <button type="button" class="reindex" id="reindex" title="Lists only folders that changed since the last scan">Re-index now</button>
           <a href="#" class="link" id="full-reindex" title="Lists every folder again, network shares included, also re-reading sizes and dates of unchanged files">Full rebuild</a>
@@ -96,7 +97,8 @@
         <span class="icon-error" id="icon-error" role="alert"></span>
       </div>
       <div class="group">
-        <span class="label" data-info="sample">Preview</span>
+        <span class="label" data-info="sample">Preview of the search window</span>
+        <span class="field-hint">Example only, not a setting. It shows the theme, accent and density you picked above.</span>
         <div class="pv" id="pv">
           <div class="pv-bar">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>

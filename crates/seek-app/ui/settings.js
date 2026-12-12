@@ -26,6 +26,7 @@
   const PRESETS = [['Ctrl', 'Space'], ['Alt', 'Space'], ['Ctrl', 'Shift', 'F'], ['Ctrl', 'Ctrl']];
   const BEHAVIOR = [
     ['fuzzy', 'Fuzzy matching', 'invc finds Invoice'],
+    ['regex', 'Regular expressions', 'Wrap a query in slashes: /inv.*\\.pdf$/'],
     ['recency', 'Rank by recent use', 'Things you open often rise to the top'],
     ['preview', 'Show preview pane', 'Details for the selected result'],
     ['clear_on_close', 'Clear query on close', 'Start empty every time'],
@@ -41,6 +42,7 @@
     hotkey: 'The keys you press to open Seek from anywhere. Click the box, then press the keys you want to use.',
     presets: 'Ready-made key combinations. Click one to use it. "Double-tap Ctrl" means pressing Ctrl twice quickly.',
     fuzzy: 'Finds what you mean even if you skip letters or make a small typo. For example, "invc" still finds "Invoice".',
+    regex: 'For exact patterns. A word between slashes is matched against names as a regular expression, for example /^IMG_\\d+\\.jpg$/. Upper and lower case are the same.',
     recency: 'Files and apps you open often move up the list, so the things you use most are quickest to reach.',
     preview: 'Shows a panel next to the results with details about the selected item, such as its size, date and a small preview.',
     clear_on_close: 'Every time you open Seek, the search box starts empty. Turn it off to see your last search again.',
@@ -251,7 +253,10 @@
       ...['Quarterly report.pdf', 'reports', 'Report draft.docx'].map((label, i) => {
         const r = el('div', 'pv-row' + (i === 0 ? ' first' : ''));
         r.style.height = rowH + 'px';
-        r.append(el('span', 'pv-dot'), el('span', null, label));
+        const name = el('span');
+        // The query "report", highlighted the way the launcher does it.
+        for (const part of label.split(/(report)/i)) name.append(/^report$/i.test(part) ? el('b', 'pv-hl', part) : part);
+        r.append(el('span', 'pv-dot'), name);
         return r;
       }),
     );
@@ -446,13 +451,19 @@
       w.className = 'watch off';
       $('watch-text').textContent = 'Not watching';
     }
-    const parts = [fmt(s.indexed) + ' items', fmt(s.apps) + ' apps'];
-    if (st.settings.index.contents) parts.push(fmt(s.content_docs) + ' documents' + (s.content_building ? ' (updating…)' : ''));
+    const stats = [[fmt(s.indexed), 'Items'], [fmt(s.apps), 'Apps']];
+    if (st.settings.index.contents) stats.push([fmt(s.content_docs), s.content_building ? 'Documents…' : 'Documents']);
+    stats.push([s.memory_mb + ' MB', 'Index size']);
+    if (s.last_scan_ms) stats.push([(s.last_scan_ms / 1000).toFixed(1) + ' s', s.last_scan_quick ? 'Quick re-index' : 'Full scan']);
+    $('stats').replaceChildren(
+      ...stats.map(([n, label]) => {
+        const d = el('div', 'stat');
+        d.append(el('b', null, n), el('span', null, label));
+        return d;
+      }),
+    );
     // Over the limit: say so, instead of silently not finding text in old documents.
-    if (st.settings.index.contents && s.content_left_out) parts.push(fmt(s.content_left_out) + ' older documents found by name only');
-    parts.push(s.memory_mb + ' MB');
-    if (s.last_scan_ms) parts.push((s.last_scan_quick ? 'quick re-index ' : 'full scan ') + (s.last_scan_ms / 1000).toFixed(1) + ' s');
-    $('stats').textContent = parts.join(' · ');
+    $('stats-note').textContent = st.settings.index.contents && s.content_left_out ? fmt(s.content_left_out) + ' older documents found by name only' : '';
     // Drives come and go while Settings is open; update the line in place (keeps focus).
     const ext = $('index-opts').querySelector('[data-id="external"] .switch-sub');
     if (ext && !(st.locked || []).includes('external')) ext.textContent = optSub('external', INDEX_OPTS.find((o) => o[0] === 'external')[2]);

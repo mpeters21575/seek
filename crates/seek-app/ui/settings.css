@@ -79,8 +79,14 @@ h2 { margin: 0; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 16px
 }
 .chip-add::placeholder { color: #6f6c65; }
 .chip-add:focus { border-color: var(--accent); border-style: solid; }
-.foot { margin-top: auto; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
-.stats { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #6f6c65; line-height: 1.6; }
+.foot { margin-top: auto; display: flex; flex-direction: column; gap: 14px; padding-top: 16px; border-top: 1px solid #2c2a25; }
+.stats { display: flex; flex-wrap: wrap; gap: 10px 24px; }
+.stat { display: flex; flex-direction: column; gap: 2px; }
+.stat b { font-family: 'JetBrains Mono', monospace; font-size: 14px; font-weight: 500; color: #ece9e2; }
+.stat span { font-size: 11px; color: #8f8b82; }
+.stats-note { font-size: 11px; color: #8f8b82; }
+.stats-note:empty { display: none; }
+.presets { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .reindex {
   flex-shrink: 0; font: inherit; font-size: 12px; padding: 6px 12px; border-radius: 999px; cursor: pointer;
   border: 1px solid #34312b; background: transparent; color: #c9c5bb;
@@ -139,7 +145,7 @@ h2 { margin: 0; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 16px
 .logo-slot img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .icon-error { font-size: 11px; color: #f29bb3; }
 .icon-error:empty { display: none; }
-.reindex-box { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex-shrink: 0; }
+.reindex-box { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .reindex-box .link { font-size: 11px; }
 
 /* Live preview */
@@ -150,6 +156,7 @@ h2 { margin: 0; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 16px
 .pv-row.first { background: #2a2721; }
 .pv-dot { width: 8px; height: 8px; border-radius: 2px; background: #4a463e; }
 .pv-row.first .pv-dot { background: var(--accent); }
+.pv-hl { font-weight: inherit; color: var(--accent); }
 .pv.light { border-color: #d8d4ca; background: #f7f5f0; color: #24221e; }
 .pv.light .pv-bar { border-bottom-color: #e3dfd6; }
 .pv.light .pv-row.first { background: #ece8df; }

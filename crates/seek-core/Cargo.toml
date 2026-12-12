@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 nucleo-matcher = "0.3"
 rayon = "1"
+# Already in the app through Tauri and env_logger: no extra code shipped.
+regex = "1"
 parking_lot = "0.12"
 rustc-hash = "2"
 hashbrown = { version = "0.17", default-features = false }
