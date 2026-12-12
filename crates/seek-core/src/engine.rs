@@ -2172,7 +2172,7 @@ mod tests {
     #[test]
     fn a_repository_is_one_result_and_its_contents_are_never_indexed() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("files");
+        let root = tmp.path().canonicalize().unwrap().join("files"); // macOS: /var is a link to /private/var
         fake_repo(&root.join("zeppelin"));
         std::fs::write(root.join("zeppelin/zeppelin-readme.md"), "x").unwrap();
         // A submodule: `.git` is a pointer file.
