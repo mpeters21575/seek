@@ -46,8 +46,8 @@ add('lnk url appref-ms webloc', 'link', 'app')
 add('ttf otf woff woff2 fon', 'text-aa', 'font')
 add('pem crt cer key pfx p12 pub asc gpg kdbx', 'key', 'data')
 add('dll sys so dylib bin dat', 'cube', 'data')
-# eye-slash: the "Hidden" pill in the launcher.
-icons = sorted({v[0] for v in M.values()} | {'file', 'folder-simple', 'app-window', 'eye-slash'})
+# eye-slash: the "Hidden" pill in the launcher. git-branch: a repository's `.git` result.
+icons = sorted({v[0] for v in M.values()} | {'file', 'folder-simple', 'app-window', 'eye-slash', 'git-branch'})
 syms = []
 for n in icons:
     svg = open(f'{src}/{n}.svg').read()

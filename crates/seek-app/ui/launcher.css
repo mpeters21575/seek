@@ -244,6 +244,8 @@ html.resizing .row { pointer-events: none; }
 .icon.f-audio { color: var(--fi-audio); } .icon.f-archive { color: var(--fi-archive); } .icon.f-code { color: var(--fi-code); }
 .icon.f-text { color: var(--fi-text); } .icon.f-data { color: var(--fi-data); } .icon.f-font { color: var(--fi-font); }
 .icon.f-app { color: var(--icon-app); }
+.icon.git { color: var(--accent); }
+.git-tail { color: var(--accent-text); }
 .icon svg { width: 18px; height: 18px; }
 .ql-head .icon svg { width: 20px; height: 20px; }
 .txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
@@ -308,6 +310,16 @@ html.no-preview .aside { display: none; }
 .meta dt { color: var(--muted); }
 .meta dd { margin: 0; color: var(--text); }
 .meta dd.sel-path { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--muted-2); overflow-wrap: anywhere; line-height: 1.5; user-select: text; }
+/* A repository: branch, remote and the latest activity. */
+.sel-git { display: flex; flex-direction: column; gap: 12px; padding-top: 14px; border-top: 1px solid var(--divider); }
+.sel-git[hidden], .sel-git .list[hidden] { display: none; }
+.sel-git dd { overflow-wrap: anywhere; }
+.sel-git .list { display: flex; flex-direction: column; gap: 6px; font-size: 11px; }
+.sel-git .entry { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.sel-git .hash { font-family: 'JetBrains Mono', monospace; color: var(--accent-text); flex-shrink: 0; }
+.sel-git .msg { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.sel-git .when { flex-shrink: 0; color: var(--muted); }
+.sel-git .note { color: var(--muted); line-height: 1.5; }
 .sel-copies { display: flex; flex-direction: column; gap: 8px; padding-top: 14px; border-top: 1px solid var(--divider); }
 .sel-copies[hidden] { display: none; }
 .sel-copies .n { font-size: 12px; font-weight: 600; color: var(--accent-text); }
@@ -439,3 +451,28 @@ html[data-theme="light"] .settings-link:hover { color: var(--accent); }
 .ql-folder .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ql-folder .sz { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--muted); flex-shrink: 0; }
 .brand-logo img[hidden], .brand-logo span[hidden] { display: none; }
+
+/* Quick Look for a repository: summary strip and the commit graph. */
+.ql-git { display: flex; flex-direction: column; min-height: 100%; }
+.ql-git-strip { margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; padding: 16px 20px; border-bottom: 1px solid var(--divider); background: var(--panel); position: sticky; top: 0; z-index: 1; }
+.ql-git-strip dt { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.ql-git-strip dd { margin: 0; font-size: 13px; color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ql-git-none { padding: 40px 20px; text-align: center; color: var(--muted); font-size: 13px; }
+.ql-git-log { list-style: none; margin: 0; padding: 8px 20px 12px; }
+.ql-git-log li { display: flex; align-items: center; gap: 10px; height: 30px; font-size: 12px; white-space: nowrap; }
+.ql-git-log .rail { flex-shrink: 0; overflow: visible; }
+.ql-git-log .rail path { fill: none; stroke-width: 1.6; stroke: currentColor; }
+.ql-git-log .rail .dot { fill: currentColor; stroke: none; }
+.ql-git-log .rail .dot.hollow { fill: var(--aside); stroke: currentColor; stroke-width: 1.6; }
+.ql-git-log .l0 { color: var(--accent); } .ql-git-log .l1 { color: var(--fi-doc); } .ql-git-log .l2 { color: var(--fi-sheet); }
+.ql-git-log .l3 { color: var(--fi-image); } .ql-git-log .l4 { color: var(--fi-video); } .ql-git-log .l5 { color: var(--fi-audio); }
+.ql-git-log .hash { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--muted-2); flex-shrink: 0; }
+.ql-git-log .refs { display: flex; gap: 5px; flex-shrink: 0; max-width: 45%; overflow: hidden; }
+.ql-git-log .refs:empty { display: none; }
+.ql-git-log .ref { font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--pill-border); color: var(--muted-2); }
+.ql-git-log .ref.head { background: var(--accent); border-color: var(--accent); color: #1b1a17; }
+.ql-git-log .ref.tracks { background: color-mix(in srgb, var(--accent) 14%, var(--panel)); border-color: color-mix(in srgb, var(--accent) 35%, var(--panel)); color: var(--accent-text); }
+.ql-git-log .msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.ql-git-log li.merge .msg { color: var(--muted); }
+.ql-git-log .who { flex-shrink: 0; max-width: 140px; overflow: hidden; text-overflow: ellipsis; color: var(--muted-2); }
+.ql-git-log .when { flex-shrink: 0; width: 110px; text-align: right; color: var(--muted); }

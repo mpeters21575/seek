@@ -1,9 +1,29 @@
 //! "Always skip" rules from settings.
 //!
-//! * `node_modules`, `.git`  – any file or folder with that name
+//! * `node_modules`, `.ssh`  – any file or folder with that name
 //! * `bin/obj`               – alternatives: `bin` or `obj`
 //! * `~/AppData/Local/Temp`  – a specific folder (absolute or `~`-relative)
 //! * `*.tmp`, `~$*`          – wildcards (`*`, `?`) on the name
+
+//!
+//! Built in, not a setting: a `.git` entry is indexed as one result and never entered, so a
+//! repository costs one entry instead of thousands (see [`is_git`]).
+
+/// Raise when the built-in rules change, so existing indexes are scanned again in full.
+pub const BUILT_IN_VERSION: u32 = 1;
+
+/// The `.git` folder of a repository, or the `.git` pointer file of a submodule or worktree.
+#[inline]
+pub fn is_git(name: &str) -> bool {
+    name.len() == 4 && name.eq_ignore_ascii_case(".git")
+}
+
+/// Below a `.git` entry (the entry itself is not). Such paths are never indexed.
+pub fn inside_git(path: &std::path::Path) -> bool {
+    let mut parts = path.components().rev();
+    parts.next();
+    parts.any(|c| c.as_os_str().to_str().is_some_and(is_git))
+}
 
 pub struct Rules {
     names: Vec<String>,
@@ -31,6 +51,11 @@ impl Rules {
 
     #[inline]
     pub fn skip_name(&self, name: &str, hidden: bool) -> bool {
+        if is_git(name) {
+            // Shown even when hidden files are off; only an explicit rule (from the
+            // administrator's policy) leaves it out.
+            return self.names.iter().any(|n| is_git(n));
+        }
         (hidden && !self.include_hidden)
             || self.names.iter().any(|n| n.eq_ignore_ascii_case(name))
             || (!self.globs.is_empty() && {
@@ -86,6 +111,22 @@ mod tests {
         let sep = std::path::MAIN_SEPARATOR;
         assert!(r.skip_dir_path(&format!("{}{sep}Temp{sep}x", home.display())));
         assert!(!r.skip_dir_path(&format!("{}{sep}Temporary", home.display())));
+    }
+
+    #[test]
+    fn git_entry_is_built_in() {
+        let r = Rules::new(&["*".into(), ".g*".into()], false);
+        // Hidden and matched by wildcards, but still indexed.
+        assert!(!r.skip_name(".git", true));
+        assert!(!r.skip_name(".GIT", true));
+        assert!(r.skip_name(".gitignore", true));
+        assert!(Rules::new(&[".git".into()], true).skip_name(".git", true));
+        use std::path::Path;
+        assert!(inside_git(Path::new("/a/proj/.git/index.lock")));
+        assert!(inside_git(Path::new("/a/proj/.git/objects/ab/cdef")));
+        assert!(!inside_git(Path::new("/a/proj/.git")));
+        assert!(!inside_git(Path::new("/a/proj/.github/workflows/ci.yml")));
+        assert!(!inside_git(Path::new("/a/proj/src/main.rs")));
     }
 
     #[test]

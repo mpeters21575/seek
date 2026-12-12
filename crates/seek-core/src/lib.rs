@@ -13,6 +13,7 @@ pub mod content;
 pub mod drives;
 pub mod engine;
 pub mod format;
+pub mod git;
 pub mod history;
 pub mod index;
 pub mod legacy;

@@ -331,10 +331,23 @@
   // File-type icons (fileicons.js): one cloned <svg><use> per row.
   const iconFor = (kind, name) => window.SeekIcons.svgFor(kind, name);
   function iconBox(el, h) {
+    if (h.git) {
+      el.className = 'icon git';
+      el.replaceChildren(window.SeekIcons.icon('git-branch'));
+      return el;
+    }
     el.className = 'icon ' + h.kind + ' f-' + window.SeekIcons.lookup(h.kind, h.name).family;
     el.replaceChildren(iconFor(h.kind, h.name));
     return el;
   }
+
+  // A repository's `.git` result: its folder, with the `.git` part set apart.
+  function fillDir(el, h) {
+    el.textContent = h.dir || h.path;
+    if (h.git) el.appendChild(span('git-tail', (h.dir.includes('\\') ? '\\' : '/') + '.git'));
+    return el;
+  }
+  const parentOf = (path) => path.replace(/[\\/][^\\/]*$/, '');
 
   function span(cls, text) {
     const s = document.createElement('span');
@@ -363,7 +376,8 @@
   function rowEl(h, i) {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'row' + (i === sel ? ' on' : '') + (h.hidden ? ' is-hidden' : '');
+    // A `.git` result is hidden by nature; it gets the repository look instead.
+    b.className = 'row' + (i === sel ? ' on' : '') + (h.hidden && !h.git ? ' is-hidden' : '');
     b.tabIndex = -1;
     b.dataset.i = i;
     b.setAttribute('role', 'option');
@@ -372,7 +386,7 @@
     const txt = span('txt');
     const nm = span('name');
     appendHighlighted(nm, h.name, h.hl);
-    const dir = span('dir', h.dir);
+    const dir = fillDir(span('dir'), h);
     if (h.content) dir.appendChild(span('in-text', ' · text match'));
     txt.append(nm, dir);
     b.append(ic, txt);
@@ -382,7 +396,12 @@
       dup.title = `${h.copies.length} files with this name and size`;
       b.appendChild(dup);
     }
-    if (h.hidden) {
+    if (h.git === 'submodule') {
+      const sub = span('hid', 'submodule');
+      sub.title = 'A repository inside another repository';
+      b.appendChild(sub);
+    }
+    if (h.hidden && !h.git) {
       const hid = span('hid');
       hid.append(window.SeekIcons.icon('eye-slash'), 'Hidden');
       hid.title = 'A hidden file or folder';
@@ -490,8 +509,9 @@
     }
     box.hidden = false;
     $('sel-name').textContent = h.name;
-    $('sel-dir').textContent = h.dir || h.path;
-    $('sel-kind').textContent = KIND[h.kind];
+    fillDir($('sel-dir'), h);
+    $('sel-kind').textContent = h.git ? 'Git repository' : KIND[h.kind];
+    $('sel-git').hidden = true;
     $('sel-path').textContent = h.path;
     $('sel-path').title = h.path;
     const dups = $('sel-copies');
@@ -535,6 +555,30 @@
     $('sel-size').textContent = d.size;
     $('sel-mod').textContent = d.modified;
     setBadge(h, d.preview, d.badge);
+    gitDetails(d.git);
+  }
+
+  // Branch, remote and the latest activity of a repository (its `.git` result or its folder).
+  function gitDetails(g) {
+    const box = $('sel-git');
+    box.hidden = !g;
+    if (!g) return;
+    const rows = [['Branch', g.branch ? g.branch + (g.detached ? ' (detached)' : '') : '—'], ['Remote', g.remote || '—'], ['Last commit', g.last_commit || '—']];
+    $('sel-git-meta').replaceChildren(...rows.flatMap(([k, v]) => {
+      const dt = document.createElement('dt');
+      dt.textContent = k;
+      const dd = document.createElement('dd');
+      dd.textContent = v;
+      return [dt, dd];
+    }));
+    const list = $('sel-git-log');
+    list.replaceChildren(...(g.note ? [span('note', g.note)] : g.recent.map((e) => {
+      const line = span('entry');
+      line.append(span('hash', e.hash), span('msg', e.message), span('when', e.when));
+      line.title = e.message;
+      return line;
+    })));
+    list.hidden = !list.childElementCount;
   }
 
   // ── Quick Look (Space) ────────────────────────────────────────
@@ -568,7 +612,7 @@
   function qlHeader(h, d) {
     iconBox($('ql-icon'), h);
     $('ql-name').textContent = h.name;
-    $('ql-dir').textContent = h.dir || h.path;
+    fillDir($('ql-dir'), h);
     $('ql-meta').textContent = d ? [d.size, d.modified].filter((x) => x && x !== '—').join(' · ') : '';
   }
 
@@ -672,6 +716,10 @@
         setQlNote(q.total > q.children.length ? `Showing ${fmt(q.children.length)} of ${fmt(q.total)} items` : `${fmt(q.total)} ${q.total === 1 ? 'item' : 'items'}`);
         break;
       }
+      case 'git':
+        qlBody.appendChild(gitView(q));
+        setQlNote(q.note || (q.total > q.commits.length ? `Showing ${fmt(q.commits.length)} of ${fmt(q.total)} commits` : `${fmt(q.commits.length)} ${q.commits.length === 1 ? 'commit' : 'commits'}`));
+        break;
       case 'doc':
         qlBody.appendChild(docView(q.blocks, q.format || (h.ext || '').toLowerCase()));
         if (q.truncated) setQlNote('Showing the first part of this file. Press ↵ to open the whole file.');
@@ -679,6 +727,83 @@
       default:
         qlBody.appendChild(emptyQl(q.badge || h.ext || '·', h.kind === 'app' ? 'Press ↵ to start this app' : 'No preview for this kind of file'));
     }
+  }
+
+  // A repository: summary strip, then the newest commits. With `graph` each commit has a
+  // lane and the lines to draw; without (no git program) the entries are a plain timeline.
+  const LANE_W = 14;
+  const ROW_H = 30;
+  function gitView(q) {
+    const box = document.createElement('div');
+    box.className = 'ql-git';
+    const strip = document.createElement('dl');
+    strip.className = 'ql-git-strip';
+    const cells = [['Branch', q.branch ? q.branch + (q.detached ? ' (detached)' : '') : '—'], ['Remote', q.remote || '—'], ['Commits', q.total != null ? fmt(q.total) : '—'], ['Last commit', q.last_commit || '—']];
+    for (const [k, v] of cells) {
+      const cell = document.createElement('div');
+      const dt = document.createElement('dt');
+      dt.textContent = k;
+      const dd = document.createElement('dd');
+      dd.textContent = v;
+      dd.title = v;
+      cell.append(dt, dd);
+      strip.appendChild(cell);
+    }
+    box.appendChild(strip);
+    if (!q.commits.length) {
+      box.appendChild(span('ql-git-none', q.note ? '' : 'No commits yet'));
+      return box;
+    }
+    const lanes = q.graph ? 1 + Math.max(...q.commits.map((c) => Math.max(c.lane, ...c.joins, ...c.outs, ...c.pass))) : 1;
+    const list = document.createElement('ol');
+    list.className = 'ql-git-log';
+    q.commits.forEach((c, i) => {
+      const li = document.createElement('li');
+      if (c.merge) li.className = 'merge';
+      const rail = q.graph ? c : { lane: 0, top: i > 0, joins: [], pass: [], outs: i + 1 < q.commits.length ? [0] : [] };
+      const refs = span('refs');
+      for (const r of c.refs || []) {
+        // The checked-out branch is filled; its copy on the remote is tinted; the rest are outlined.
+        const tracks = r.kind === 'remote' && q.branch && r.name.endsWith('/' + q.branch);
+        refs.appendChild(span('ref ' + (r.kind === 'head' ? 'head' : tracks ? 'tracks' : 'other'), r.name));
+      }
+      const msg = span('msg', c.message);
+      msg.title = c.message;
+      li.append(laneSvg(rail, lanes, c.merge), span('hash', c.hash), refs, msg, span('who', c.author), span('when', c.when));
+      list.appendChild(li);
+    });
+    box.appendChild(list);
+    return box;
+  }
+
+  function laneSvg(c, lanes, hollow) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    const w = lanes * LANE_W;
+    const mid = ROW_H / 2;
+    const x = (l) => l * LANE_W + LANE_W / 2;
+    svg.setAttribute('width', w);
+    svg.setAttribute('height', ROW_H);
+    svg.setAttribute('viewBox', `0 0 ${w} ${ROW_H}`);
+    svg.setAttribute('aria-hidden', 'true');
+    svg.classList.add('rail');
+    const line = (d, lane) => {
+      const p = document.createElementNS(NS, 'path');
+      p.setAttribute('d', d);
+      p.setAttribute('class', 'l' + (lane % 6));
+      svg.appendChild(p);
+    };
+    for (const l of c.pass) line(`M${x(l)} 0V${ROW_H}`, l);
+    if (c.top) line(`M${x(c.lane)} 0V${mid}`, c.lane);
+    for (const l of c.joins) line(`M${x(l)} 0C${x(l)} ${mid} ${x(c.lane)} 0 ${x(c.lane)} ${mid}`, l);
+    for (const l of c.outs) line(l === c.lane ? `M${x(l)} ${mid}V${ROW_H}` : `M${x(c.lane)} ${mid}C${x(c.lane)} ${ROW_H} ${x(l)} ${mid} ${x(l)} ${ROW_H}`, l);
+    const dot = document.createElementNS(NS, 'circle');
+    dot.setAttribute('cx', x(c.lane));
+    dot.setAttribute('cy', mid);
+    dot.setAttribute('r', hollow ? 3.5 : 4);
+    dot.setAttribute('class', 'dot l' + (c.lane % 6) + (hollow ? ' hollow' : ''));
+    svg.appendChild(dot);
+    return svg;
   }
 
   // Macro-enabled, template and slideshow variants are laid out like their base format.
@@ -805,6 +930,8 @@
 
   /** Open an item. A program from the internet or a share needs a yes first: the app says so instead of opening it. */
   async function openHit(h, path, reveal) {
+    // A repository's `.git` result opens the repository folder, not `.git` itself.
+    if (h.git && !reveal) return invoke('open_item', { path: parentOf(path), name: h.name, kind: 'folder', reveal }).catch((e) => flash(String(e).slice(0, 40)));
     try {
       const why = await invoke('open_item', { path, name: h.name, kind: h.kind, reveal });
       if (!why) return;

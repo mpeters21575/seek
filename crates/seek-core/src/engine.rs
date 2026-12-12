@@ -11,7 +11,7 @@ use crate::history::History;
 use crate::index::{Index, Meta, F_DELETED, F_HIDDEN, F_ROOT, NO_PARENT};
 use crate::policy::Policy;
 use crate::preview::{self, Details};
-use crate::rules::Rules;
+use crate::rules::{self, Rules};
 use crate::search::{self, ParsedQuery, SearchOpts};
 use crate::settings::{self, display_path, Paths, Settings};
 use crate::types::{system_time_to_unix, unix_now, Kind, Scope};
@@ -48,6 +48,10 @@ pub struct Hit {
     /// inside a hidden folder is not, the same as in Explorer.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// A `.git` entry, shown as its repository: `repo`, or `submodule` when `.git` is a
+    /// pointer file. Known from the index alone; nothing is read for a result row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<&'static str>,
 }
 
 /// One location of a file that exists more than once.
@@ -382,7 +386,8 @@ fn group_copies(cands: Vec<Cand>, idx: &Index) -> (Vec<Vec<Cand>>, usize) {
         let file = match &c.src {
             Src::Entry(id) => {
                 let meta = idx.meta(*id);
-                (meta.kind() == Kind::File).then_some(meta.size)
+                // Not `.git` pointer files: two submodules are not copies of each other.
+                (meta.kind() == Kind::File && !rules::is_git(idx.name(*id))).then_some(meta.size)
             }
             Src::Doc(_) | Src::Hist(_, Kind::File) => idx.find_path(&c.path).map(|id| idx.meta(id).size),
             _ => None,
@@ -410,6 +415,19 @@ fn group_copies(cands: Vec<Cand>, idx: &Index) -> (Vec<Vec<Cand>>, usize) {
 fn copy_of(path: &str, idx: &Index) -> Location {
     let mtime = idx.find_path(path).map_or(0, |id| idx.meta(id).mtime);
     Location { path: path.to_string(), dir: display_path(parent_of(path)), modified: format::modified(mtime) }
+}
+
+/// A `.git` entry stands for its repository: it is shown under the repository folder's name
+/// with the label GIT. Returns what kind of repository entry it is.
+fn as_repo(path: &str, name: &mut String, ext: &mut String, kind: Kind) -> Option<&'static str> {
+    if kind == Kind::App || !rules::is_git(name) {
+        return None;
+    }
+    let repo = parent_of(path);
+    let folder = file_name(repo);
+    *name = if folder.is_empty() { display_path(repo) } else { folder.to_string() };
+    *ext = "GIT".into();
+    Some(if kind == Kind::Folder { "repo" } else { "submodule" })
 }
 
 #[inline]
@@ -886,8 +904,11 @@ impl Engine {
             Kind::App => "APP".into(),
             Kind::File => preview::ext_upper(&name),
         };
-        let hl = search::to_ranges(&search::highlight_name(&name, q, m));
-        Hit { path: c.path, name, dir, kind, ext, hl, content, size, copies: Vec::new(), hidden }
+        let (mut name, mut ext) = (name, ext);
+        let git = as_repo(&c.path, &mut name, &mut ext, kind);
+        // The match was on ".git", which is not the name shown.
+        let hl = if git.is_some() { Vec::new() } else { search::to_ranges(&search::highlight_name(&name, q, m)) };
+        Hit { path: c.path, name, dir, kind, ext, hl, content, size, copies: Vec::new(), hidden, git }
     }
 
     /// Empty query: things you opened recently, then recently modified files.
@@ -912,6 +933,7 @@ impl Engine {
                 size: 0,
                 copies: Vec::new(),
                 hidden: false,
+                git: None,
             }));
             return SearchResponse { total, hits, dup_sets: 0, micros: t0.elapsed().as_micros() as u64 };
         }
@@ -940,7 +962,9 @@ impl Engine {
                         Kind::File => preview::ext_upper(&item.name),
                     };
                     let (size, hidden) = if item.kind == Kind::App { (0, false) } else { idx.find_path(&item.path).map_or((0, false), |id| size_hidden(idx.meta(id))) };
-                    hits.push(Hit { path: item.path, name: item.name, dir, kind: item.kind, ext, hl: Vec::new(), content: false, size, copies: Vec::new(), hidden });
+                    let (mut name, mut ext) = (item.name, ext);
+                    let git = as_repo(&item.path, &mut name, &mut ext, item.kind);
+                    hits.push(Hit { path: item.path, name, dir, kind: item.kind, ext, hl: Vec::new(), content: false, size, copies: Vec::new(), hidden, git });
                     total += 1;
                 }
             }
@@ -960,7 +984,9 @@ impl Engine {
             let kind = idx.meta(id).kind();
             let ext = if kind == Kind::Folder { String::new() } else { preview::ext_upper(&name) };
             let (size, hidden) = size_hidden(idx.meta(id));
-            hits.push(Hit { dir: display_path(parent_of(&path)), path, name, kind, ext, hl: Vec::new(), content: false, size, copies: Vec::new(), hidden });
+            let (mut name, mut ext) = (name, ext);
+            let git = as_repo(&path, &mut name, &mut ext, kind);
+            hits.push(Hit { dir: display_path(parent_of(&path)), path, name, kind, ext, hl: Vec::new(), content: false, size, copies: Vec::new(), hidden, git });
         }
         drop(idx);
         self.check_exists_later(unknown);
@@ -1011,7 +1037,53 @@ impl Engine {
     }
 
     /// Right-hand pane: kind, size, modified and a preview.
+    /// The `.git` entry behind a selection (the entry itself, or a folder that holds one) and
+    /// the indexed root above it. From the index alone; the lock is released before any read.
+    fn repo_of(&self, path: &str, kind: Kind) -> Option<(PathBuf, PathBuf)> {
+        if kind == Kind::App {
+            return None;
+        }
+        let dot_git = if rules::is_git(file_name(path)) {
+            path.to_string()
+        } else if kind == Kind::Folder {
+            walk::join(path, ".git")
+        } else {
+            return None;
+        };
+        let idx = self.index.read();
+        let mut id = idx.find_path(&dot_git)?;
+        while !idx.meta(id).is(F_ROOT) {
+            id = idx.meta(id).parent;
+            if id == NO_PARENT {
+                return None;
+            }
+        }
+        Some((PathBuf::from(dot_git), PathBuf::from(idx.path(id))))
+    }
+
+    /// Quick Look for a git repository: the `.git` result or the repository's folder.
+    /// `None` for everything else.
+    pub fn git_view(&self, path: &str, kind: Kind) -> Option<crate::git::View> {
+        let (dot_git, root) = self.repo_of(path, kind)?;
+        crate::git::view(&dot_git, &root, drives::is_remote(path))
+    }
+
     pub fn details(&self, path: &str, kind: Kind) -> Details {
+        if let Some((dot_git, root)) = self.repo_of(path, kind) {
+            if let Some(git) = crate::git::brief(&dot_git, &root) {
+                self.details_gen.fetch_add(1, Ordering::SeqCst);
+                // The `.git` result shows the repository only: Seek never lists what is inside.
+                let mut d = if rules::is_git(file_name(path)) {
+                    let modified = std::fs::symlink_metadata(path).map_or_else(|_| "—".into(), |m| format::modified(system_time_to_unix(m.modified())));
+                    Details { badge: "GIT".into(), kind_label: String::new(), size: "—".into(), modified, preview: preview::Preview::None, stale: false, git: None }
+                } else {
+                    preview::details(path, kind, self.settings.read().preview)
+                };
+                d.kind_label = "Git repository".into();
+                d.git = Some(git);
+                return d;
+            }
+        }
         let gen = self.details_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let with_preview = self.settings.read().preview;
         if !(with_preview && kind == Kind::File && preview::heavy_preview(path)) {
@@ -1159,8 +1231,13 @@ impl Engine {
             Ok(ev) if ev.need_rescan() => {
                 let _ = tx.send(Cmd::Rescan(true, Net::Keep));
             }
-            Ok(ev) if !matches!(ev.kind, notify::EventKind::Access(_)) && !ev.paths.is_empty() => {
-                let _ = tx.send(Cmd::Paths(ev.paths));
+            Ok(mut ev) if !matches!(ev.kind, notify::EventKind::Access(_)) => {
+                // Every git command writes below `.git`. Those paths are never indexed, so
+                // drop them here, before they wake the indexer.
+                ev.paths.retain(|p| !rules::inside_git(p));
+                if !ev.paths.is_empty() {
+                    let _ = tx.send(Cmd::Paths(ev.paths));
+                }
             }
             Ok(_) => {}
             Err(e) => log::warn!("watcher: {e}"),
@@ -1528,7 +1605,8 @@ impl Engine {
     fn apply_changes(&self, batch: FxHashSet<PathBuf>) -> Applied {
         let s = self.settings();
         let rules = Rules::new(&s.index.skip, s.index.hidden);
-        let mut paths: Vec<String> = batch.into_iter().map(|p| settings::normalize(&p).to_string_lossy().into_owned()).collect();
+        // Not below `.git`, however the path got here (watcher, rename, recycle).
+        let mut paths: Vec<String> = batch.into_iter().filter(|p| !rules::inside_git(p)).map(|p| settings::normalize(&p).to_string_lossy().into_owned()).collect();
         paths.sort_by_key(|p| p.matches(['/', '\\']).count()); // parents before children
         paths.dedup();
         let mut out = Applied::default();
@@ -2079,6 +2157,107 @@ mod tests {
         assert!(n.due(r"\\server\share", 7, 1000 + NET_RESCAN.0 + NET_RESCAN.1));
         assert!(n.due(r"\\server\share", 8, 1001), "other settings: list again");
         assert!(n.due(r"\\other\share", 7, 1001), "never listed");
+    }
+
+    /// A folder that looks like a repository to Seek (no git program needed).
+    fn fake_repo(dir: &Path) {
+        std::fs::create_dir_all(dir.join(".git/objects/ab")).unwrap();
+        std::fs::create_dir_all(dir.join(".git/logs")).unwrap();
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(dir.join(".git/config"), "[remote \"origin\"]\n\turl = git@github.com:acme/zeppelin.git\n").unwrap();
+        std::fs::write(dir.join(".git/objects/ab/zeppelin-object"), b"x").unwrap();
+        std::fs::write(dir.join(".git/zeppelin-index"), b"x").unwrap();
+        let (a, b) = ("a".repeat(40), "b".repeat(40));
+        std::fs::write(dir.join(".git/logs/HEAD"), format!("{a} {b} Jo <jo@example.org> 1700000000 +0000\tcommit: Lift off\n")).unwrap();
+    }
+
+    #[test]
+    fn a_repository_is_one_result_and_its_contents_are_never_indexed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap().join("files"); // macOS: /var is a link to /private/var
+        fake_repo(&root.join("zeppelin"));
+        std::fs::write(root.join("zeppelin/zeppelin-readme.md"), "x").unwrap();
+        // A submodule: `.git` is a pointer file.
+        std::fs::create_dir_all(root.join("zeppelin/lib")).unwrap();
+        fake_repo(&root.join("elsewhere"));
+        std::fs::rename(root.join("elsewhere/.git"), root.join("zeppelin/.git/modules-lib")).unwrap();
+        std::fs::write(root.join("zeppelin/lib/.git"), "gitdir: ../.git/modules-lib\n").unwrap();
+        let paths = Paths::in_dirs(&tmp.path().join("cfg"), &tmp.path().join("cache"));
+        // Settings saved by an older version: `.git` is still a skip rule, hidden files are off.
+        let mut old = Settings::default();
+        old.index.roots = vec![root.to_string_lossy().into()];
+        old.index.skip = vec!["node_modules".into(), ".git".into()];
+        old.index.external = false;
+        old.save(&paths.settings_file).unwrap();
+        let e = Engine::new(paths);
+        assert_eq!(e.settings().index.skip, vec!["node_modules"]);
+        e.start();
+        // zeppelin, its .git, the readme, lib, lib/.git, elsewhere.
+        wait_for(&e, |s| !s.scanning && s.indexed >= 6);
+        assert_eq!(e.status().indexed, 6, "something below .git was indexed");
+
+        // Nothing inside `.git` can be found, by name or by path.
+        for q in ["zeppelin-object", "zeppelin-index", "HEAD", "objects", "modules-lib", ".git/config"] {
+            let r = e.search(q, Scope::All, 50).unwrap();
+            assert!(r.hits.iter().all(|h| h.kind == Kind::App), "{q}: {:?}", r.hits);
+        }
+
+        // `.git` is found although hidden files are off, and shows as its repository.
+        let r = e.search(".git", Scope::All, 50).unwrap();
+        let repo = r.hits.iter().find(|h| h.git == Some("repo")).unwrap_or_else(|| panic!("{:?}", r.hits));
+        assert_eq!((repo.name.as_str(), repo.ext.as_str(), repo.kind), ("zeppelin", "GIT", Kind::Folder));
+        assert!(repo.dir.ends_with("zeppelin") && repo.path.ends_with(".git") && repo.hl.is_empty());
+        let sub = r.hits.iter().find(|h| h.git == Some("submodule")).unwrap();
+        assert_eq!((sub.name.as_str(), sub.kind), ("lib", Kind::File));
+        assert!(sub.copies.is_empty());
+        let json = serde_json::to_value(&e.search("readme", Scope::All, 50).unwrap().hits).unwrap();
+        assert!(json[0].get("git").is_none());
+
+        // The preview pane: for the `.git` result and for the repository's folder.
+        for (path, kind) in [(repo.path.clone(), Kind::Folder), (root.join("zeppelin").to_string_lossy().into_owned(), Kind::Folder)] {
+            let d = e.details(&path, kind);
+            let git = d.git.unwrap_or_else(|| panic!("no git details for {path}"));
+            assert_eq!(d.kind_label, "Git repository");
+            assert_eq!((git.branch.as_str(), git.remote.as_str(), git.recent.len()), ("main", "github.com/acme/zeppelin", 1));
+        }
+        // The `.git` result never lists what is inside.
+        assert_eq!(e.details(&repo.path, Kind::Folder).preview, preview::Preview::None);
+        let d = e.details(&sub.path, Kind::File);
+        assert_eq!(d.git.unwrap().branch, "main");
+        assert!(e.details(&root.join("zeppelin/lib").to_string_lossy(), Kind::Folder).git.is_some());
+        assert!(e.details(&root.join("zeppelin/zeppelin-readme.md").to_string_lossy(), Kind::File).git.is_none());
+        let v = e.git_view(&repo.path, Kind::Folder).unwrap();
+        assert_eq!(v.branch, "main");
+
+        // Live changes below `.git` (every git command makes them) are not picked up...
+        std::fs::write(root.join("zeppelin/.git/zeppelin-lock"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("zeppelin/.git/refs/zeppelin-refs")).unwrap();
+        // ...while one next to it is.
+        std::fs::write(root.join("zeppelin/zeppelin-new.txt"), b"x").unwrap();
+        let t = Instant::now();
+        while !e.search("zeppelin-new", Scope::All, 10).unwrap().hits.iter().any(|h| h.name == "zeppelin-new.txt") {
+            assert!(t.elapsed() < Duration::from_secs(15), "watcher never saw the new file");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(e.status().indexed, 7);
+        // The direct route (rename and recycle use it) refuses them too.
+        e.apply_changes([root.join("zeppelin/.git/zeppelin-lock"), root.join("zeppelin/.git/refs")].into_iter().collect());
+        assert_eq!(e.status().indexed, 7);
+
+        // A new repository appearing later is one entry as well.
+        fake_repo(&root.join("zeppelin2"));
+        let t = Instant::now();
+        while !e.search(".git", Scope::All, 50).unwrap().hits.iter().any(|h| h.name == "zeppelin2") {
+            assert!(t.elapsed() < Duration::from_secs(15), "watcher never saw the new repository");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(e.status().indexed, 9, "{:?}", e.search("zeppelin", Scope::All, 50).unwrap().hits);
+
+        // A full re-index gives the same answer.
+        e.request_rescan(true);
+        std::thread::sleep(Duration::from_millis(300));
+        wait_for(&e, |s| !s.scanning && s.indexed == 9);
     }
 
     #[test]

@@ -12,6 +12,11 @@
     { name: 'Invoice-2026-11.pdf', dir: '~/Documents/Finance/2026', kind: 'file', ext: 'PDF', size: '214 KB', mod: 'Today, 09:12' },
     { name: 'invoices', dir: '~/Documents/Finance', kind: 'folder', ext: '', size: '48 items', mod: 'Yesterday' },
     { name: 'Inventory.xlsx', dir: '~/Work/Shop/stock', kind: 'file', ext: 'XLSX', size: '1.2 MB', mod: '3 Dec 2026' },
+    // Repositories: one `.git` result each, shown under the repository's name.
+    { name: 'billing', dir: '~/RiderProjects/billing', path: '~/RiderProjects/billing/.git', kind: 'folder', ext: 'GIT', size: '—', mod: 'Today, 08:31', git: 'repo', hidden: true, match: '.git invoice billing' },
+    { name: 'invoice-pdf', dir: '~/RiderProjects/billing/lib/invoice-pdf', path: '~/RiderProjects/billing/lib/invoice-pdf/.git', kind: 'file', ext: 'GIT', size: '—', mod: '2 Dec 2026', git: 'submodule', hidden: true, match: '.git invoice' },
+    // A repository on a PC without git: Quick Look falls back to recent activity.
+    { name: 'inventory-scripts', dir: '~/Work/Shop/inventory-scripts', path: '~/Work/Shop/inventory-scripts/.git', kind: 'folder', ext: 'GIT', size: '—', mod: '19 Nov 2026', git: 'repo', hidden: true, match: '.git inventory' },
     // Hidden entries, as returned when "Include hidden files" is on.
     { name: '.invoices.db', dir: '~/Documents/Finance', kind: 'file', ext: 'DB', size: '2.4 MB', mod: 'Today, 08:47', hidden: true },
     { name: '.invoice-drafts', dir: '~/Documents/Finance', kind: 'folder', ext: '', size: '6 items', mod: '2 Dec 2026', hidden: true },
@@ -34,10 +39,34 @@
     // For the Exclude pill: `inv -backup` drops these.
     { name: 'invoices-backup.zip', dir: '~/Backup', kind: 'file', ext: 'ZIP', size: '18 MB', mod: '1 Nov 2026' },
     { name: 'Inventory.xlsx', dir: '~/Backup/2025', kind: 'file', ext: 'XLSX', size: '1.1 MB', mod: '3 Jan 2026' },
-  ].map((it) => ({ ...it, path: it.dir + '/' + it.name, bytes: toBytes(it.size) }));
+  ].map((it) => ({ ...it, path: it.path || it.dir + '/' + it.name, bytes: toBytes(it.size) }));
   function toBytes(s) {
     const m = /^([\d.]+) (bytes|KB|MB|GB)$/.exec(s);
     return m ? Math.round(parseFloat(m[1]) * { bytes: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 }[m[2]]) : 0;
+  }
+
+  // Sample repository history: [hash, parents' rows, refs, message, author, when, lane, top, joins, outs, pass].
+  const R = (name, kind) => ({ name, kind });
+  const gitLog = [
+    ['9f2c1ab', [R('main', 'head'), R('origin/main', 'remote')], 'Round VAT per line, not per invoice', 'Marco Peters', 'Today, 08:31', 0, false, [], [0], []],
+    ['41d07e3', [], "Merge branch 'feature/credit-notes'", 'Marco Peters', 'Yesterday, 17:02', 0, true, [], [0, 1], [], true],
+    ['c81b6f0', [R('origin/feature/credit-notes', 'remote')], 'Credit notes reference the original invoice', 'Sanne de Vries', 'Yesterday, 16:40', 1, true, [], [1], [0]],
+    ['7ae93d2', [], 'Add CreditNote entity and migration', 'Sanne de Vries', 'Yesterday, 11:15', 1, true, [], [1], [0]],
+    ['e03f5b9', [R('feature/pdf-layout', 'branch')], 'Try a two-column invoice layout', 'Marco Peters', '9 Dec 2026', 2, false, [], [2], [0, 1]],
+    ['2b6a4c8', [], 'Fix due date when the invoice date is the 31st', 'Marco Peters', '8 Dec 2026', 0, true, [], [0], [1, 2]],
+    ['d5590aa', [R('v2.3.0', 'tag')], 'Release 2.3.0', 'Marco Peters', '5 Dec 2026', 0, true, [1, 2], [0], []],
+    ['66c0e17', [], 'InvoiceService: number invoices per year', 'Sanne de Vries', '4 Dec 2026', 0, true, [], [0], []],
+    ['0a14f72', [], 'Initial commit', 'Marco Peters', '1 Dec 2026', 0, true, [], [], []],
+  ].map(([hash, refs, message, author, when, lane, top, joins, outs, pass, merge]) => ({ hash, refs, message, author, when, lane, top, joins, outs, pass, ...(merge ? { merge: true } : {}) }));
+  const gitSummary = (it) => it.git === 'submodule'
+    ? { branch: '3f9a1c0', detached: true, remote: 'github.com/acme/invoice-pdf', last_commit: '', recent: [{ hash: '3f9a1c0', when: '2 Dec 2026', author: 'Marco Peters', message: 'checkout: moving from main to 3f9a1c0' }] }
+    : { branch: 'main', remote: it.name === 'billing' ? 'github.com/mpeters/billing' : '', last_commit: gitLog[0].when, recent: gitLog.slice(0, 4).map((c) => ({ hash: c.hash, when: c.when, author: c.author, message: 'commit: ' + c.message })) };
+  function gitQuickLook(it) {
+    const s = gitSummary(it);
+    const head = { type: 'git', branch: s.branch, ...(s.detached ? { detached: true } : {}), remote: s.remote, last_commit: s.last_commit };
+    if (it.name === 'billing') return { ...head, commits: gitLog, total: 214, graph: true };
+    // No git program (or a network folder): recent activity as a plain list, with the reason.
+    return { ...head, commits: s.recent.map((e) => ({ ...e, refs: [], lane: 0, top: false, joins: [], outs: [], pass: [] })), total: null, graph: false, note: 'Git is not installed: showing recent activity instead of the commit graph' };
   }
 
   const previews = {
@@ -84,9 +113,9 @@
         const list = items.filter((it) => {
           if (args.scope === 'recent' && !/Today|Yesterday/.test(it.mod)) return false;
           if (args.scope !== 'all' && args.scope !== 'recent' && it.kind !== args.scope) return false;
-          const hay = (it.name + ' ' + it.dir).toLowerCase();
+          const hay = ((it.match || it.name) + ' ' + it.dir).toLowerCase();
           return terms.every((t) => hay.includes(t)) && !excl.some((e) => hay.includes(e))
-            && (!exts.length || (it.kind === 'file' && exts.some((e) => it.ext.toLowerCase().startsWith(e))))
+            && (!exts.length || ((it.kind === 'file' || it.git) && exts.some((e) => it.ext.toLowerCase().startsWith(e))))
             && res.every((r) => r.test(it.name));
         });
         // Same name and size: one result that lists every copy (as the engine does).
@@ -99,7 +128,7 @@
         const copiesOf = new Map([...groups.values()].filter((g) => g.length > 1).map((g) => [g[0], g.map((c) => ({ path: c.path, dir: c.dir, modified: c.mod }))]));
         const hits = [...groups.values()].map((g) => g[0]).map((it) => {
           const at = q ? it.name.toLowerCase().indexOf(q) : -1;
-          return { path: it.path, name: it.name, dir: it.dir, kind: it.kind, ext: it.ext, hl: at >= 0 ? [[at, at + q.length]] : [], content: false, size: it.kind === 'file' ? it.bytes : 0, ...(copiesOf.has(it) ? { copies: copiesOf.get(it) } : {}), ...(it.hidden ? { hidden: true } : {}) };
+          return { path: it.path, name: it.name, dir: it.dir, kind: it.kind, ext: it.ext, hl: at >= 0 ? [[at, at + q.length]] : [], content: false, size: it.kind === 'file' ? it.bytes : 0, ...(copiesOf.has(it) ? { copies: copiesOf.get(it) } : {}), ...(it.hidden ? { hidden: true } : {}), ...(it.git ? { git: it.git, hl: [] } : {}) };
         });
         return { total: hits.length, hits, dup_sets: copiesOf.size, micros: 900 };
       }
@@ -111,12 +140,14 @@
           kind_label: { file: 'Document', folder: 'Folder', app: 'Application' }[it.kind],
           size: it.size, modified: it.mod,
           preview: state.settings.preview && previews[it.name] ? previews[it.name] : { type: 'none' },
+          ...(it.git ? { badge: 'GIT', kind_label: 'Git repository', git: gitSummary(it) } : {}),
         };
       }
       case 'quick_look': {
         const it = items.find((i) => i.path === args.path);
         await new Promise((r) => setTimeout(r, 40));
         if (it.kind === 'app') return { type: 'none', badge: 'APP' };
+        if (it.git) return gitQuickLook(it);
         if (it.name === 'Invoice template.docx') return { type: 'doc', truncated: false, blocks: [
           { t: 'h', level: 1, runs: [{ text: 'Invoice' }] },
           { t: 'p', runs: [{ text: 'Acme Audio B.V.', b: true }, { text: '\nKeizersgracht 12, Amsterdam' }] },
