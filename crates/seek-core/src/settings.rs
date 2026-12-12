@@ -20,6 +20,8 @@ pub struct Settings {
     pub recency: bool,
     pub preview: bool,
     pub clear_on_close: bool,
+    /// Ask before running a program that came from the internet or sits on a network share.
+    pub confirm_run: bool,
     /// Look for a new release on GitHub now and then, and offer it in the launcher.
     pub check_updates: bool,
     /// Hidden (not in the Settings window, only written when on): `disable_updates = true`
@@ -68,6 +70,7 @@ impl Default for Settings {
             recency: true,
             preview: true,
             clear_on_close: false,
+            confirm_run: true,
             check_updates: true,
             disable_updates: false,
             group: "none".into(),
@@ -90,7 +93,9 @@ impl Default for IndexSettings {
         };
         IndexSettings {
             roots: vec!["~".into()],
-            skip: vec!["node_modules".into(), ".git".into(), "bin/obj".into(), temp.into(), "*.tmp".into()],
+            // Key stores are left out by name as well: a launcher should not be the
+            // quickest way to somebody's private keys. Only for new installs; a saved list is kept as is.
+            skip: ["node_modules", ".git", "bin/obj", temp, "*.tmp", ".ssh", ".aws", "id_rsa*", "*.pem", "*.pfx", "*.kdbx"].map(String::from).to_vec(),
             contents: true,
             hidden: false,
             // Off by default: "index only what I picked" must not quietly include D:, network shares and USB sticks.
@@ -177,6 +182,8 @@ pub struct Paths {
     pub history_file: PathBuf,
     pub index_cache: PathBuf,
     pub content_cache: PathBuf,
+    /// See [`crate::policy`].
+    pub policy_file: PathBuf,
 }
 
 impl Paths {
@@ -187,7 +194,10 @@ impl Paths {
         let config = if cfg!(windows) { dirs::config_dir().unwrap_or_else(home).join("Seek") } else { home().join(".config").join("seek") };
         let cache_name = if cfg!(windows) { "SeekIndex" } else { "Seek" };
         let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join(cache_name);
-        Paths::in_dirs(&config, &cache)
+        // Not under the user's profile: only an administrator may write here.
+        let machine =
+            if cfg!(windows) { PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| "C:\\ProgramData".into())).join("Seek") } else { PathBuf::from("/etc/seek") };
+        Paths { policy_file: machine.join("policy.toml"), ..Paths::in_dirs(&config, &cache) }
     }
 
     pub fn in_dirs(config: &Path, cache: &Path) -> Paths {
@@ -196,6 +206,7 @@ impl Paths {
             history_file: config.join("history.json"),
             index_cache: cache.join("index.bin"),
             content_cache: cache.join("content.bin"),
+            policy_file: config.join("policy.toml"),
         }
     }
 }

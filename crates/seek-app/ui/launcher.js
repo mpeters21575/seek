@@ -279,7 +279,7 @@
   function rowEl(h, i) {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'row' + (i === sel ? ' on' : '');
+    b.className = 'row' + (i === sel ? ' on' : '') + (h.hidden ? ' is-hidden' : '');
     b.tabIndex = -1;
     b.dataset.i = i;
     b.setAttribute('role', 'option');
@@ -297,6 +297,12 @@
       dup.append(copyIcon(), `${h.copies.length} copies`);
       dup.title = `${h.copies.length} files with this name and size`;
       b.appendChild(dup);
+    }
+    if (h.hidden) {
+      const hid = span('hid');
+      hid.append(window.SeekIcons.icon('eye-slash'), 'Hidden');
+      hid.title = 'A hidden file or folder';
+      b.appendChild(hid);
     }
     b.append(span('ext', h.ext));
     return b;
@@ -575,7 +581,7 @@
           ul.appendChild(li);
         }
         if (!q.children.length) {
-          qlBody.appendChild(emptyQl('/', 'This folder is empty'));
+          qlBody.appendChild(emptyQl('/', h.kind === 'folder' ? 'This folder is empty' : 'This archive is empty'));
         } else {
           qlBody.appendChild(ul);
         }
@@ -713,14 +719,26 @@
     flashTimer = setTimeout(setCount, 1400);
   }
 
-  async function openSel(reveal) {
-    const h = hits[sel];
-    if (!h) return;
+  /** Open an item. A program from the internet or a share needs a yes first: the app says so instead of opening it. */
+  async function openHit(h, path, reveal) {
     try {
-      await invoke('open_item', { path: h.path, name: h.name, kind: h.kind, reveal });
+      const why = await invoke('open_item', { path, name: h.name, kind: h.kind, reveal });
+      if (!why) return;
+      openAsk({
+        title: 'Run ' + h.name + '? ' + why,
+        ok: 'Run',
+        danger: true,
+        cancelFirst: true,
+        act: () => invoke('open_item', { path, name: h.name, kind: h.kind, reveal, confirmed: true }),
+      });
     } catch (e) {
       flash(String(e).slice(0, 40));
     }
+  }
+
+  function openSel(reveal) {
+    const h = hits[sel];
+    if (h) return openHit(h, h.path, reveal);
   }
 
   async function copySel() {
@@ -838,7 +856,7 @@
   const askOk = $('ask-ok');
   let askRun = null;
 
-  function openAsk({ title, value = null, ok, danger = false, folder = false, act }) {
+  function openAsk({ title, value = null, ok, danger = false, folder = false, cancelFirst = false, act }) {
     closeQuickLook();
     $('ask-title').textContent = title;
     $('ask-error').textContent = '';
@@ -853,7 +871,8 @@
       const dot = folder ? -1 : value.lastIndexOf('.');
       askInput.setSelectionRange(0, dot > 0 ? dot : value.length); // the name without its extension
     } else {
-      askOk.focus();
+      // Enter got the user here; a second Enter must not be the yes.
+      (cancelFirst ? $('ask-cancel') : askOk).focus();
     }
   }
 
@@ -1037,12 +1056,7 @@
   results.addEventListener('dblclick', async (e) => {
     const copy = e.target.closest('.copy');
     if (copy) {
-      const h = hits[sel];
-      try {
-        await invoke('open_item', { path: copy.dataset.path, name: h.name, kind: h.kind, reveal: e.ctrlKey || e.metaKey });
-      } catch (err) {
-        flash(String(err).slice(0, 40));
-      }
+      await openHit(hits[sel], copy.dataset.path, e.ctrlKey || e.metaKey);
       return;
     }
     const row = e.target.closest('.row');

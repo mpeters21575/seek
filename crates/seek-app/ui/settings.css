@@ -201,3 +201,7 @@ h2 { margin: 0; font-family: 'Space Grotesk', Inter, sans-serif; font-size: 16px
 @media (max-width: 760px) {
   .grid { grid-template-columns: minmax(0, 1fr); }
 }
+/* Fixed by policy.toml: readable, clearly not clickable. */
+.switch:disabled { cursor: default; }
+.switch:disabled .track { opacity: .45; }
+.chip.locked { color: #8f8b82; cursor: default; }

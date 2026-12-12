@@ -18,6 +18,7 @@
   --muted-2: #a29e94;
   --placeholder: #7d7a73;
   --icon-bg: #24221e;
+  --hidden-line: #4a463e;
   --icon-file: #c9c5bb;
   --icon-app: #8fc3ff;
   /* File-type tints, muted so the list stays calm. */
@@ -43,7 +44,7 @@ html[data-theme="light"] {
   --accent-text: color-mix(in srgb, var(--accent) 62%, #000);
   --panel: #f7f5f0; --panel-border: #d8d4ca; --divider: #e3dfd6; --aside: #f1eee7; --footer: #efece5;
   --text: #24221e; --text-strong: #1b1a17; --muted: #7a766d; --muted-2: #6b675f; --placeholder: #9a968d;
-  --icon-bg: #ebe7de; --icon-file: #5f5b53; --icon-app: #2f78c4; --hover: #efebe3; --kbd-border: #d0ccc2;
+  --icon-bg: #ebe7de; --hidden-line: #b9b4a8; --icon-file: #5f5b53; --icon-app: #2f78c4; --hover: #efebe3; --kbd-border: #d0ccc2;
   --badge-bg: #efece5; --pill-border: #d8d4ca; --pill-text: #4a463e; --pill-on-text: #1b1a17;
   --shadow: 0 40px 120px rgba(40,30,10,0.28), 0 0 0 1px rgba(0,0,0,0.08);
   --fi-pdf: #c8463a; --fi-doc: #2f6fc4; --fi-sheet: #2e8a4c; --fi-slide: #c4661e; --fi-image: #7d4fc4;
@@ -57,7 +58,7 @@ html[data-theme="light"] {
     --accent-text: color-mix(in srgb, var(--accent) 62%, #000);
     --panel: #f7f5f0; --panel-border: #d8d4ca; --divider: #e3dfd6; --aside: #f1eee7; --footer: #efece5;
     --text: #24221e; --text-strong: #1b1a17; --muted: #7a766d; --muted-2: #6b675f; --placeholder: #9a968d;
-    --icon-bg: #ebe7de; --icon-file: #5f5b53; --icon-app: #2f78c4; --hover: #efebe3; --kbd-border: #d0ccc2;
+    --icon-bg: #ebe7de; --hidden-line: #b9b4a8; --icon-file: #5f5b53; --icon-app: #2f78c4; --hover: #efebe3; --kbd-border: #d0ccc2;
     --badge-bg: #efece5; --pill-border: #d8d4ca; --pill-text: #4a463e; --pill-on-text: #1b1a17;
     --shadow: 0 40px 120px rgba(40,30,10,0.28), 0 0 0 1px rgba(0,0,0,0.08);
     --fi-pdf: #c8463a; --fi-doc: #2f6fc4; --fi-sheet: #2e8a4c; --fi-slide: #c4661e; --fi-image: #7d4fc4;
@@ -226,6 +227,15 @@ html.resizing .row { pointer-events: none; }
 .dir { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dir .in-text { color: var(--accent-text); }
 .ext { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--muted); }
+/* Hidden files and folders (only in results when "Include hidden files" is on). */
+.row.is-hidden .icon { background: transparent; border: 1px dashed var(--hidden-line); }
+.row.is-hidden .icon svg { opacity: .55; }
+.row.is-hidden .name { color: var(--muted-2); }
+.hid {
+  display: flex; align-items: center; gap: 5px; flex-shrink: 0; font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  color: var(--muted-2); border: 1px solid var(--hidden-line);
+}
+.hid svg { width: 12px; height: 12px; }
 /* Duplicates: same name and size in several places. */
 .dup {
   display: flex; align-items: center; gap: 5px; flex-shrink: 0; font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px;
