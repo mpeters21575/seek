@@ -23,9 +23,10 @@ const KEY_ENV: &str = "SEEK_SIGNING_KEY";
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        ["keygen", secret] => keygen(Path::new(secret)),
+        ["keygen", secret] => keygen(Path::new(secret), false),
+        ["keygen", secret, "--force"] => keygen(Path::new(secret), true),
         ["sign", file, version] => sign(Path::new(file), version),
-        _ => Err("usage: seek-sign keygen <secret-key-file> | seek-sign sign <Seek.exe> <version>".into()),
+        _ => Err("usage: seek-sign keygen <secret-key-file> [--force] | seek-sign sign <Seek.exe> <version>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -36,15 +37,21 @@ fn main() -> ExitCode {
     }
 }
 
-fn keygen(secret: &Path) -> Result<(), String> {
-    if secret.exists() {
-        return Err(format!("{} already exists; not overwriting a key", secret.display()));
+fn keygen(secret: &Path, force: bool) -> Result<(), String> {
+    let pub_file = workspace_root().join(PUBLIC_KEY_FILE);
+    // Installed copies trust only the key they were built with: a new one strands them.
+    if !force && std::fs::read_to_string(&pub_file).is_ok_and(|k| !k.trim().is_empty()) {
+        return Err(format!("{} already holds the key installed copies trust; replacing it stops their updates (add --force if that is really meant)", pub_file.display()));
     }
     let pair = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).map_err(|e| e.to_string())?;
     let sk = pair.sk.to_box(Some("Seek update signing key")).map_err(|e| e.to_string())?.to_string();
     let pk = pair.pk.to_box().map_err(|e| e.to_string())?.to_string();
-    std::fs::write(secret, sk).map_err(|e| format!("can't write {}: {e}", secret.display()))?;
-    let pub_file = workspace_root().join(PUBLIC_KEY_FILE);
+    let mut file = std::fs::OpenOptions::new();
+    file.write(true).create_new(true); // never over an existing key
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
+    let write = file.open(secret).and_then(|mut f| std::io::Write::write_all(&mut f, sk.as_bytes()));
+    write.map_err(|e| format!("can't write {}: {e}", secret.display()))?;
     std::fs::write(&pub_file, &pk).map_err(|e| format!("can't write {}: {e}", pub_file.display()))?;
     println!("Secret key: {}\n  Add its whole contents as the GitHub secret {KEY_ENV}, keep a backup, and never commit it.", secret.display());
     println!("Public key: {} (commit this)\n{pk}", pub_file.display());

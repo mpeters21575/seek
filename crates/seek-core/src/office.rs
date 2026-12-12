@@ -151,17 +151,36 @@ fn block_bytes(b: &Block) -> usize {
     }
 }
 
+/// Cut the text of `b` to at most `budget` bytes.
+fn trim_text(b: &mut Block, mut budget: usize) {
+    let mut cut = |t: &mut String| {
+        t.truncate(t.floor_char_boundary(budget));
+        budget -= t.len();
+    };
+    match b {
+        Block::H { runs, .. } | Block::P { runs, .. } => runs.iter_mut().for_each(|r| cut(&mut r.text)),
+        Block::Table { rows, .. } => rows.iter_mut().flatten().for_each(cut),
+        Block::Section { title } => cut(title),
+        Block::Img { .. } => {}
+    }
+}
+
 impl Out {
     pub(crate) fn into_doc(self) -> Doc {
         Doc { blocks: self.blocks, truncated: self.truncated }
     }
-    pub(crate) fn push(&mut self, b: Block) {
+    pub(crate) fn push(&mut self, mut b: Block) {
         if self.full() {
             self.truncated = true;
-        } else {
-            self.text_bytes += block_bytes(&b);
-            self.blocks.push(b);
+            return;
         }
+        // One huge paragraph or cell must not pass the limit on its own.
+        if self.text_bytes + block_bytes(&b) > MAX_TEXT_TOTAL {
+            trim_text(&mut b, MAX_TEXT_TOTAL - self.text_bytes);
+            self.truncated = true;
+        }
+        self.text_bytes += block_bytes(&b);
+        self.blocks.push(b);
     }
     pub(crate) fn full(&self) -> bool {
         self.blocks.len() >= MAX_BLOCKS || self.text_bytes >= MAX_TEXT_TOTAL
@@ -198,11 +217,25 @@ impl Out {
 
 // ───────────────────────────── package access ─────────────────────────────
 
+/// Real Office packages hold dozens to a few thousand parts.
+const MAX_PARTS: u64 = 10_000;
+const MAX_DIRECTORY: u64 = 8 * 1024 * 1024;
+
+/// The package as a ZIP, unless its directory is absurd: the `zip` crate loads every
+/// entry up front, and a million empty ones cost over 500 MB.
+pub(crate) fn open_package(path: &Path) -> Option<zip::ZipArchive<std::fs::File>> {
+    let (count, dir_len) = crate::archive::directory_size(path)?;
+    if count > MAX_PARTS || dir_len > MAX_DIRECTORY {
+        return None;
+    }
+    zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()
+}
+
 struct Zip(zip::ZipArchive<std::fs::File>);
 
 impl Zip {
     fn open(path: &Path) -> Option<Zip> {
-        Some(Zip(zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?))
+        open_package(path).map(Zip)
     }
     fn bytes(&mut self, name: &str, limit: u64) -> Option<Vec<u8>> {
         let f = self.0.by_name(name).ok()?;
@@ -1055,6 +1088,23 @@ mod tests {
     }
 
     const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0];
+
+    #[test]
+    fn limits_hold_for_one_huge_paragraph_and_many_parts() {
+        let d = tempfile::tempdir().unwrap();
+        let big = "x".repeat(MAX_TEXT_TOTAL + 1000);
+        let doc = format!("<w:document><w:body><w:p><w:r><w:t>{big}</w:t></w:r></w:p></w:body></w:document>");
+        let p = package(d.path(), "big.docx", &[("word/document.xml", doc.as_bytes())]);
+        let r = render(&p, "docx").unwrap();
+        assert!(r.blocks.iter().map(block_bytes).sum::<usize>() <= MAX_TEXT_TOTAL);
+        assert!(r.truncated);
+
+        let names: Vec<String> = (0..=MAX_PARTS).map(|i| format!("p{i}")).collect();
+        let mut parts: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+        parts.push(("word/document.xml", b"<w:document><w:body><w:p><w:r><w:t>hi</w:t></w:r></w:p></w:body></w:document>"));
+        let p = package(d.path(), "many.docx", &parts);
+        assert!(render(&p, "docx").is_none());
+    }
 
     #[test]
     fn word_headings_styles_lists_tables_images() {

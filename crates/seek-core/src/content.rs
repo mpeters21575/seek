@@ -258,8 +258,15 @@ const PDF_MAX_STREAM: u64 = 48 * 1024 * 1024;
 const PDF_MAX_INFLATED: u64 = 160 * 1024 * 1024;
 
 /// Cheap pre-scan for the two ways a PDF can kill the process inside lopdf:
-/// absurd nesting and decompression bombs. Strings, comments and stream bodies are
-/// skipped so brackets inside them don't count.
+/// absurd nesting and decompression bombs. Comments and stream bodies are skipped
+/// so brackets inside them don't count.
+///
+/// lopdf reads objects at their xref offsets, so bytes this scan treats as a string
+/// can be parsed as objects (a stray `(` between objects). Strings therefore may hold
+/// no more than `PDF_MAX_NESTING` brackets either, and a `<` only starts a hex string
+/// when hex digits follow.
+/// shortcut: a stray `stream` keyword still hides what follows until `endstream`;
+/// the document reader process skips a file that kills it, upgrade if that shows up.
 pub(crate) fn pdf_is_safe(b: &[u8]) -> bool {
     let (mut i, mut depth, mut inflated) = (0usize, 0u32, 0u64);
     while i < b.len() {
@@ -270,7 +277,7 @@ pub(crate) fn pdf_is_safe(b: &[u8]) -> bool {
                 }
             }
             b'(' => {
-                let mut level = 0u32;
+                let (mut level, mut brackets) = (0u32, 0u32);
                 while i < b.len() {
                     match b[i] {
                         b'\\' => i += 1,
@@ -281,7 +288,12 @@ pub(crate) fn pdf_is_safe(b: &[u8]) -> bool {
                                 break;
                             }
                         }
+                        b'[' => brackets += 1,
+                        b'<' if b.get(i + 1) == Some(&b'<') => brackets += 1,
                         _ => {}
+                    }
+                    if brackets > PDF_MAX_NESTING {
+                        return false;
                     }
                     i += 1;
                 }
@@ -297,8 +309,12 @@ pub(crate) fn pdf_is_safe(b: &[u8]) -> bool {
                 i += 1;
             }
             b'<' => {
-                while i < b.len() && b[i] != b'>' {
-                    i += 1;
+                let mut j = i + 1;
+                while j < b.len() && (b[j].is_ascii_hexdigit() || b[j].is_ascii_whitespace()) {
+                    j += 1;
+                }
+                if b.get(j) == Some(&b'>') {
+                    i = j;
                 }
             }
             b's' if b[i..].starts_with(b"stream") && !b[..i].ends_with(b"end") => {
@@ -310,13 +326,17 @@ pub(crate) fn pdf_is_safe(b: &[u8]) -> bool {
                     start += 1;
                 }
                 let end = find(&b[start..], b"endstream").map_or(b.len(), |e| start + e);
-                let dict = &b[i.saturating_sub(1024)..i];
-                if find(dict, b"FlateDecode").is_some() {
-                    let n = inflated_len(&b[start..end], PDF_MAX_STREAM + 1);
-                    inflated += n;
-                    if n > PDF_MAX_STREAM || inflated > PDF_MAX_INFLATED {
-                        return false;
+                // The stream's dictionary: back to its `obj` keyword.
+                let window = &b[i.saturating_sub(64 * 1024)..i];
+                let dict = rfind(window, b"obj").map_or(window, |o| &window[o..]);
+                match stream_inflated(dict, &b[start..end]) {
+                    Some(n) => {
+                        inflated += n;
+                        if inflated > PDF_MAX_INFLATED {
+                            return false;
+                        }
                     }
+                    None => return false,
                 }
                 i = end + 9;
                 continue;
@@ -329,6 +349,47 @@ pub(crate) fn pdf_is_safe(b: &[u8]) -> bool {
         i += 1;
     }
     true
+}
+
+/// Bytes lopdf may inflate this stream to, or `None` if it is unsafe to let lopdf
+/// at it. lopdf decodes FlateDecode, LZWDecode and ASCII85Decode, in a chain, and
+/// never decompresses images.
+fn stream_inflated(dict: &[u8], data: &[u8]) -> Option<u64> {
+    let count = |name: &[u8]| dict.windows(name.len()).filter(|w| *w == name).count();
+    let flate = count(b"FlateDecode");
+    // shortcut: LZW and filter chains are refused rather than measured; they are
+    // rare in PDFs written since about 2000. Measure them if users miss such files.
+    if count(b"LZWDecode") > 0 || flate > 1 || (flate == 1 && count(b"ASCII85Decode") > 0) {
+        return None;
+    }
+    if flate == 0 || is_image(dict) {
+        return Some(0);
+    }
+    if find(dict, b"ObjStm").is_some() {
+        // Objects packed in a compressed stream: lopdf parses them at load, so they
+        // get the same nesting check.
+        let mut out = Vec::new();
+        flate2::read::ZlibDecoder::new(data).take(PDF_MAX_STREAM + 1).read_to_end(&mut out).ok()?;
+        return (out.len() as u64 <= PDF_MAX_STREAM && pdf_is_safe(&out)).then_some(out.len() as u64);
+    }
+    let n = inflated_len(data, PDF_MAX_STREAM + 1);
+    (n <= PDF_MAX_STREAM).then_some(n)
+}
+
+/// `/Subtype /Image` in the stream's own dictionary (one `/Subtype` only, so a
+/// nested dictionary can't claim it for a stream that isn't an image).
+fn is_image(dict: &[u8]) -> bool {
+    let Some(at) = find(dict, b"/Subtype") else { return false };
+    if find(&dict[at + 1..], b"/Subtype").is_some() {
+        return false;
+    }
+    let rest = &dict[at + 8..];
+    let rest = &rest[rest.iter().take_while(|c| c.is_ascii_whitespace()).count()..];
+    rest.starts_with(b"/Image") && rest.get(6).is_none_or(|c| !c.is_ascii_alphanumeric())
+}
+
+fn rfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).rposition(|w| w == needle)
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -558,7 +619,7 @@ pub fn rtf_text(raw: &[u8]) -> String {
 }
 
 fn zip_xml(path: &Path, want: impl Fn(&str) -> bool) -> Option<String> {
-    let mut z = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
+    let mut z = crate::office::open_package(path)?;
     let mut out = String::new();
     let mut names: Vec<String> = z.file_names().filter(|n| want(n)).map(str::to_string).collect();
     names.sort_by_key(|n| (n.len(), n.clone())); // slide2 before slide10
@@ -1362,8 +1423,36 @@ pub fn read_doc_list(path: &Path) -> Option<Vec<Doc>> {
 /// a document that crashes the parser can't take the app down with it.
 pub fn run_worker(list: &Path, cache: &Path, out: &Path) -> bool {
     let Some(files) = read_doc_list(list) else { return false };
+    let Ok(log) = std::fs::File::create(reading_log(list)) else { return false };
+    let log = std::sync::Mutex::new(log);
+    // One write per line, so a crash leaves whole lines behind.
+    let note = |mark: char, path: &str| {
+        if let Ok(mut f) = log.lock() {
+            let _ = f.write_all(format!("{mark}{path}\n").as_bytes());
+        }
+    };
     let (cancel, progress) = (AtomicBool::new(false), AtomicUsize::new(0));
-    build_with(files, cache, &cancel, &progress, |p| p.save(out)).is_some()
+    build_with(files, cache, &cancel, &progress, &note, |p| p.save(out)).is_some()
+}
+
+/// Next to the worker's document list: `+path` before a document is read and
+/// `-path` after it, so a worker that died or hung shows what it was reading.
+pub fn reading_log(list: &Path) -> std::path::PathBuf {
+    list.with_extension("reading")
+}
+
+/// Documents the reading log says were still being read when it stopped.
+pub fn unfinished(log: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(log) else { return Vec::new() };
+    let mut open: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        if let Some(p) = line.strip_prefix('+') {
+            open.push(p);
+        } else if let Some(p) = line.strip_prefix('-') {
+            open.retain(|o| *o != p);
+        }
+    }
+    open.into_iter().map(str::to_string).collect()
 }
 
 /// Extract (or reuse cached) text for `files` and build the index.
@@ -1374,12 +1463,20 @@ pub fn run_worker(list: &Path, cache: &Path, out: &Path) -> bool {
 /// and the index is then built from that file (see [`build_postings`]). The
 /// previous cache is kept as raw bytes and decoded per document when reused.
 pub fn build_index(files: Vec<Doc>, cache: &Path, cancel: &AtomicBool, progress: &AtomicUsize) -> Option<ContentIndex> {
-    build_with(files, cache, cancel, progress, ContentIndex::from_parts)
+    build_with(files, cache, cancel, progress, &|_, _| {}, ContentIndex::from_parts)
 }
 
 /// [`build_index`], with what to make of the result left to `finish`: an index in
 /// memory, or the index file.
-fn build_with<T>(files: Vec<Doc>, cache: &Path, cancel: &AtomicBool, progress: &AtomicUsize, finish: impl FnOnce(Parts) -> std::io::Result<T>) -> Option<T> {
+/// `note('+' / '-', path)` is called before and after a document is read.
+fn build_with<T>(
+    files: Vec<Doc>,
+    cache: &Path,
+    cancel: &AtomicBool,
+    progress: &AtomicUsize,
+    note: &(dyn Fn(char, &str) + Sync),
+    finish: impl FnOnce(Parts) -> std::io::Result<T>,
+) -> Option<T> {
     let old = OldCache::open(cache);
     let threads = (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) / 4).max(1);
     // Large stacks: deeply nested PDFs recurse deeply in the parser, and a stack
@@ -1437,10 +1534,12 @@ fn build_with<T>(files: Vec<Doc>, cache: &Path, cancel: &AtomicBool, progress: &
                     // empty word list, so they are not parsed again until they change.
                     let mut toks = Vec::new();
                     let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                    note('+', &d.path);
                     if let Some(text) = extract(path, &ext) {
                         tokenize(&text, &mut toks);
                         toks.truncate(token_cap(&ext));
                     }
+                    note('-', &d.path);
                     (d, Got::Read(toks))
                 })
                 .collect()
@@ -1681,11 +1780,26 @@ mod tests {
         let mut deep = b"%PDF-1.4\n1 0 obj ".to_vec();
         deep.extend(std::iter::repeat_n(b'[', 100_000));
         assert!(!pdf_is_safe(&deep));
-        // Brackets inside strings and comments don't count.
+        // Brackets inside strings and comments don't add depth.
         let mut fine = b"%PDF-1.4\n%[[[[[[\n1 0 obj (".to_vec();
-        fine.extend(std::iter::repeat_n(b'[', 1000));
+        fine.extend(std::iter::repeat_n(b'[', 100));
         fine.extend_from_slice(b") [ << /A [1 2] >> ] endobj");
         assert!(pdf_is_safe(&fine));
+        // ...but a stray `(` before an object can't hide its nesting (lopdf reads by offset).
+        let mut stray = b"%PDF-1.4\n(\n1 0 obj ".to_vec();
+        stray.extend(std::iter::repeat_n(b'[', 1000));
+        assert!(!pdf_is_safe(&stray));
+        // Nor a stray `<`.
+        let mut lt = b"%PDF-1.4\n<\n1 0 obj ".to_vec();
+        lt.extend(std::iter::repeat_n(b'[', 1000));
+        assert!(!pdf_is_safe(&lt));
+        // Nesting packed into a compressed object stream.
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut z, &vec![b'['; 1_000_000]).unwrap();
+        let mut objstm = b"%PDF-1.4\n1 0 obj << /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode >>\nstream\n".to_vec();
+        objstm.extend_from_slice(&z.finish().unwrap());
+        objstm.extend_from_slice(b"\nendstream endobj");
+        assert!(!pdf_is_safe(&objstm));
         assert!(pdf_is_safe(&make_pdf(&["Hello"])));
 
         // A small stream that inflates to a huge size.
@@ -1697,6 +1811,14 @@ mod tests {
         bomb.extend_from_slice(b"\nendstream endobj");
         assert!(bomb.len() < 1024 * 1024);
         assert!(!pdf_is_safe(&bomb));
+        // The same bomb behind ASCII85 (lopdf decodes the chain), or behind LZW.
+        assert!(!pdf_is_safe(b"%PDF-1.4\n1 0 obj << /Filter [/ASCII85Decode /FlateDecode] >>\nstream\nxx\nendstream endobj"));
+        assert!(!pdf_is_safe(b"%PDF-1.4\n1 0 obj << /Filter /LZWDecode >>\nstream\nxx\nendstream endobj"));
+        // Images are never inflated by lopdf, so they don't count towards the limits.
+        let mut img = b"%PDF-1.4\n1 0 obj << /Type /XObject /Subtype /Image /Filter /FlateDecode >>\nstream\n".to_vec();
+        img.extend_from_slice(&bomb_data);
+        img.extend_from_slice(b"\nendstream endobj");
+        assert!(pdf_is_safe(&img));
     }
 
     #[test]
