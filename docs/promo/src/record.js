@@ -1,6 +1,6 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
-const FPS = 30, DUR = +(process.env.DUR || 45.5), OUT = 'frames';
+const FPS = 30, DUR = +(process.env.DUR || 63.75), OUT = 'frames';
 const ONLY = process.env.ONLY ? process.env.ONLY.split(',').map(Number) : null; // preview: only these times
 fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT);
 const sfx = [];
@@ -10,11 +10,12 @@ const sfx = [];
   await ctx.addInitScript({ path: 'stagehook.js' });
   const p = await ctx.newPage();
   await p.goto('http://127.0.0.1:5393/stage.html');
-  await p.waitForFunction(() => document.querySelectorAll('iframe').length === 3);
+  await p.waitForFunction(() => document.querySelectorAll('iframe').length === 4);
   const fr = {};
   for (const id of ['main', 'side1', 'side2']) {
     const h = await p.$(`#${id} iframe`); fr[id] = await h.contentFrame(); await fr[id].waitForSelector('#q');
   }
+  fr.set = await (await p.$('#set iframe')).contentFrame(); await fr.set.waitForSelector('.info');
   await p.evaluate(() => document.fonts.ready);
   await new Promise((r) => setTimeout(r, 600));
   const setup = (f, theme, accent, name) => f.evaluate(([theme, accent, name]) => {
@@ -32,15 +33,27 @@ const sfx = [];
     [12.6, 16.2, 'Duplicates? | *Folded.*'],
     [16.6, 21.2, '*Space* = | Quick Look'],
     [21.4, 24.4, 'Even the *old* | Office files.'],
-    [25.0, 28.2, 'Hidden files? | *Marked.*'],
-    [28.6, 32.1, 'A download? | Seek *asks* *first.*'],
-    [32.5, 36.2, 'Always *up* *to* *date.*'],
-    [36.8, 40.3, 'Make it *yours.*'],
+    [25.0, 27.3, '*Tab* through | the scopes.'],
+    [27.6, 29.0, 'Words become | *pills.*'],
+    [29.1, 31.4, '*Exclude* what | you skip.'],
+    [31.7, 33.8, 'Or write a | *regex.*'],
+    [34.1, 38.4, 'Git repos? | *One* *row* *each.*'],
+    [38.8, 41.5, 'Hidden files? | *Marked.*'],
+    [42.0, 45.5, 'A download? | Seek *asks* *first.*'],
+    [46.0, 50.1, 'Every setting | *explains* *itself.*'],
+    [50.8, 54.1, 'Always *up* *to* *date.*'],
+    [54.7, 58.1, 'Make it *yours.*'],
   ]; });
   const key = async (k, t, sound = 'click') => { await p.keyboard.press(k); if (sound) sfx.push([t, sound]); };
   const typeAt = (s, t0, d) => [...s].map((ch, i) => [t0 + i * d, () => key(ch, t0 + i * d)]);
   const theme = (patch) => () => fr.main.evaluate((o) => { const h = document.documentElement; if (o.theme) h.dataset.theme = o.theme; if (o.accent) { h.style.setProperty('--accent', o.accent); h.dataset.accent = o.name; } }, patch);
   const refocus = async () => { await p.$eval('#main iframe', (e) => e.focus()); await fr.main.focus('#q'); };
+  // Pills stay when the box text is cleared; Esc clears them too.
+  const clear = async () => { await refocus();
+    await fr.main.evaluate(() => { const q = document.getElementById('q'); if (q.value || document.querySelector('.qw')) q.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); };
+  const ringOn = (sel) => async () => { const r = await fr.main.evaluate((sel) => { const e = document.querySelector(sel); if (!e) return null; const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; }, sel);
+    if (r) await p.evaluate((r) => Object.assign(document.getElementById('ring').style, { left: r[0] - 8 + 'px', top: r[1] - 8 + 'px', width: r[2] + 16 + 'px', height: r[3] + 16 + 'px' }), r); };
+  const S = 9.1; // every scene after the Git one moved this much later
   const emit = (ev, payload) => () => fr.main.evaluate(([ev, payload]) => window.__stageEmit(ev, payload), [ev, payload]);
   const actions = [
     [8.3, refocus],
@@ -58,25 +71,45 @@ const sfx = [];
     [21.4, () => key('Space', 21.4, 'space')],
     [24.6, () => key('Escape', 24.6, null)],
     [24.9, async () => { await refocus(); await p.keyboard.press('ControlOrMeta+A'); await p.keyboard.press('Backspace'); }],
-    ...typeAt('invoic', 25.0, .07),
-    [25.9, async () => { // ring around the first Hidden label
-      const r = await fr.main.evaluate(() => { const e = document.querySelector('.hid'); if (!e) return null; const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; });
-      if (r) await p.evaluate((r) => Object.assign(document.getElementById('ring').style, { left: r[0] - 8 + 'px', top: r[1] - 8 + 'px', width: r[2] + 16 + 'px', height: r[3] + 16 + 'px' }), r);
-    }],
-    [28.5, async () => { await refocus(); await p.keyboard.press('ControlOrMeta+A'); await p.keyboard.press('Backspace'); }],
-    ...typeAt('setup', 28.6, .08),
-    [29.3, () => key('ArrowDown', 29.3, null)],
-    [29.35, () => key('ArrowUp', 29.35, null)],
-    [29.7, () => key('Enter', 29.7, 'space')],
-    [32.1, () => key('Escape', 32.1, null)],
-    [32.3, async () => { await refocus(); await p.keyboard.press('ControlOrMeta+A'); await p.keyboard.press('Backspace'); await p.keyboard.type('inv'); }],
-    ...[[32.9, true, 412803], [33.2, true, 413120], [33.5, true, 413544], [33.8, true, 413961], [34.1, false, 414017]].map(([t, scanning, indexed]) => [t, emit('seek://status', { indexed, scanning, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~'], drives: [] })]),
-    [34.4, emit('seek://update', { version: '0.7.0', url: '#', canInstall: true })],
-    [35.0, async () => { await fr.main.evaluate(() => document.getElementById('update').click()); sfx.push([35.0, 'click']); }],
-    ...[[35.2, 20], [35.5, 40], [35.7, 60], [35.9, 80], [36.1, 100]].map(([t, v]) => [t, emit('seek://update-progress', v)]),
-    [37.6, theme({ accent: '#8fc3ff', name: 'sky' })],
-    [38.3, theme({ theme: 'light' })],
-    [39.0, theme({ accent: '#7fd6a8', name: 'mint' })],
+    ...typeAt('in', 25.0, .07),
+    ...[25.5, 25.9, 26.3, 26.7, 27.1].map((t) => [t, async () => { await key('Tab', t); await (async () => { const r = await fr.main.evaluate(() => { const e = document.querySelector('.pill.on'); if (!e) return null; const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; });
+      if (r) await p.evaluate((r) => Object.assign(document.getElementById('ring').style, { left: r[0] - 8 + 'px', top: r[1] - 8 + 'px', width: r[2] + 16 + 'px', height: r[3] + 16 + 'px' }), r); })(); }]),
+    // Pills: two words, flip the second to Exclude, add a type.
+    [27.5, clear],
+    ...typeAt('invoice ', 27.6, .055),
+    ...typeAt('backup ', 28.2, .055),
+    [28.9, ringOn('.qw:nth-child(2)')],
+    [29.4, async () => { await fr.main.evaluate(() => { const s = document.querySelectorAll('.qw select')[1]; s.value = 'Exclude'; s.dispatchEvent(new Event('change')); }); sfx.push([29.4, 'click']); await refocus(); }],
+    ...typeAt('.pdf ', 30.5, .07),
+    // A regular expression.
+    [31.6, clear],
+    ...typeAt('/^inv.*pdf$/ ', 31.7, .05),
+    // Git repositories, and their history in Quick Look.
+    [34.0, clear],
+    ...typeAt('.git', 34.1, .08),
+    [36.0, () => key('ArrowDown', 36.0, null)],
+    [36.05, () => key('ArrowUp', 36.05, null)],
+    [36.1, () => key('Space', 36.1, 'space')],
+    [38.3, () => key('Escape', 38.3, null)],
+    [29.6 + S, clear],
+    ...typeAt('invoic', 29.7 + S, .07),
+    [30.5 + S, ringOn('.hid:has(svg)')],
+    [32.8 + S, clear],
+    ...typeAt('setup', 32.9 + S, .08),
+    [33.6 + S, () => key('ArrowDown', 33.6 + S, null)],
+    [33.65 + S, () => key('ArrowUp', 33.65 + S, null)],
+    [34.0 + S, () => key('Enter', 34.0 + S, 'space')],
+    [36.5 + S, () => key('Escape', 36.5 + S, null)],
+    [37.6 + S, async () => { await fr.set.evaluate(() => { const i = [...document.querySelectorAll('.info')].find((e) => /USB/.test(e.dataset.tip || '')); if (i) i.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); }); }],
+    [39.3 + S, () => fr.set.evaluate(() => document.getElementById('tip').hidden = true)],
+    [41.45 + S, async () => { await clear(); await p.keyboard.type('inv'); }],
+    ...[[42.05, true, 412803], [42.35, true, 413120], [42.65, true, 413544], [42.95, true, 413961], [43.25, false, 414017]].map(([t, scanning, indexed]) => [t + S, emit('seek://status', { indexed, scanning, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~'], drives: [] })]),
+    [43.55 + S, emit('seek://update', { version: '0.8.0', url: '#', canInstall: true })],
+    [44.15 + S, async () => { await fr.main.evaluate(() => document.getElementById('update').click()); sfx.push([44.15 + S, 'click']); }],
+    ...[[44.35, 20], [44.65, 40], [44.85, 60], [45.05, 80], [45.25, 100]].map(([t, v]) => [t + S, emit('seek://update-progress', v)]),
+    [46.75 + S, theme({ accent: '#8fc3ff', name: 'sky' })],
+    [47.45 + S, theme({ theme: 'light' })],
+    [48.15 + S, theme({ accent: '#7fd6a8', name: 'mint' })],
   ].sort((a, c) => a[0] - c[0]);
   const N = Math.round(DUR * FPS);
   let ai = 0;
