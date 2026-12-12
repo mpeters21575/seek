@@ -56,7 +56,7 @@
     status: { indexed: 412803, scanning: false, scanned: 0, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~', 'D:\\', 'L:\\', 'Z:\\'], drives: ['L:\\', 'Z:\\'] },
     platform: 'windows',
     autostart: true,
-    version: '0.6.2',
+    version: '0.7.0',
     // Preview-only: ?policy=1 shows the Settings window on a PC with a policy.toml.
     locked: new URLSearchParams(location.search).get('policy') ? ['confirm_run', 'external'] : [],
     lockedSkip: new URLSearchParams(location.search).get('policy') ? ['*.tmp'] : [],
