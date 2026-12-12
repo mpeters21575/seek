@@ -765,11 +765,11 @@ impl Engine {
     pub fn search(&self, text: &str, scope: Scope, limit: usize) -> Option<SearchResponse> {
         let t0 = Instant::now();
         let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let (fuzzy, recency, contents) = {
+        let (fuzzy, regex, recency, contents) = {
             let s = self.settings.read();
-            (s.fuzzy, s.recency, s.index.contents)
+            (s.fuzzy, s.regex, s.recency, s.index.contents)
         };
-        let q = ParsedQuery::parse(text, fuzzy);
+        let q = ParsedQuery::parse(text, fuzzy, regex);
         let now = unix_now();
         let cutoff = format::start_of_yesterday();
         if q.is_empty() {
@@ -790,13 +790,13 @@ impl Engine {
             let raw = self.search_pool.install(|| idx.search(&q, &opts, &self.gen, gen))?;
             total += raw.total;
             cands.extend(raw.top.iter().map(|&(score, id)| Cand { score, src: Src::Entry(id), path: idx.path(id) }));
-            *self.last.lock() = Some(Last { q: ParsedQuery::parse(text, fuzzy), scope, version: idx.version(), ids: Arc::new(raw.ids) });
+            *self.last.lock() = Some(Last { q: ParsedQuery::parse(text, fuzzy, regex), scope, version: idx.version(), ids: Arc::new(raw.ids) });
         }
 
         let mut m = search::matcher();
         if matches!(scope, Scope::All | Scope::App) && q.path_terms.is_empty() && q.exts.is_empty() {
             for (i, a) in apps.iter().enumerate() {
-                if a.may_match(&q) {
+                if a.may_match(&q) && !q.excluded(&a.target) {
                     if let Some(s) = search::score_name(&a.name, &q, false, &mut m) {
                         total += 1;
                         cands.push(Cand { score: s + APP_BONUS, src: Src::App(i), path: a.target.clone() });
@@ -817,6 +817,8 @@ impl Engine {
                     if (scope == Scope::Recent && mtime < cutoff)
                         || seen.contains(&lower_key(path))
                         || q.ext_filter(file_name(path), true).is_none()
+                        || q.excluded(path)
+                        || !q.regex_ok(file_name(path))
                         || idx.find_path(path).is_none()
                     {
                         continue;
@@ -843,7 +845,7 @@ impl Engine {
                     Scope::App => item.kind == Kind::App,
                     Scope::Recent => item.rec.last >= cutoff,
                 };
-                if !fits || seen.contains(&lower_key(&item.path)) || !q.path_terms.is_empty() {
+                if !fits || seen.contains(&lower_key(&item.path)) || !q.path_terms.is_empty() || q.excluded(&item.path) {
                     continue;
                 }
                 if let Some(s) = search::score_name(&item.name, &q, item.kind == Kind::File, &mut m) {

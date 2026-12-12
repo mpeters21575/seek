@@ -156,8 +156,33 @@ html.resizing .row { pointer-events: none; }
 /* Search row */
 .search { display: flex; align-items: center; gap: 14px; padding: 18px 22px; border-bottom: 1px solid var(--divider); }
 .search-icon { flex-shrink: 0; color: var(--accent); }
+.qbox { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.qbox::-webkit-scrollbar { display: none; }
+.qwords { display: contents; }
+.qw {
+  flex-shrink: 0; display: inline-flex; align-items: center; height: 34px; border-radius: 999px; overflow: hidden;
+  border: 1px solid var(--pill-border); background: var(--badge-bg); white-space: nowrap;
+}
+.qw-kind {
+  position: relative; display: flex; align-items: center; height: 100%; padding: 0 12px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-text); font-size: 12px; font-weight: 600;
+}
+.qw-kind select {
+  appearance: none; border: 0; background: transparent; color: inherit; font: inherit; height: 100%;
+  margin: 0 -12px; padding: 0 26px 0 12px; cursor: pointer; outline: none;
+}
+.qw-kind select:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.qw-kind select option { background: var(--panel); color: var(--text); }
+/* Chevron: drawn with borders so it takes the accent colour. */
+.qw-kind:has(select)::after {
+  content: ''; position: absolute; right: 12px; top: 50%; width: 5px; height: 5px; margin-top: -4px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); pointer-events: none;
+}
+.qw-text { padding: 0 4px 0 12px; font-size: 18px; font-weight: 500; color: var(--text-strong); }
+.qw-x { border: 0; background: transparent; color: var(--muted); font-size: 18px; line-height: 1; padding: 0 12px 0 6px; height: 100%; cursor: pointer; }
+.qw-x:hover { color: var(--text-strong); }
 .seek-input {
-  flex: 1; min-width: 0; background: transparent; border: 0; padding: 0; margin: 0;
+  flex: 1; min-width: 140px; background: transparent; border: 0; padding: 0; margin: 0;
   color: var(--text-strong); font-size: 24px; font-family: Inter, system-ui, sans-serif; font-weight: 500;
   caret-color: var(--accent); user-select: text;
 }

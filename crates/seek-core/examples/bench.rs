@@ -81,7 +81,7 @@ fn main() {
         let mut prev: Option<(ParsedQuery, Vec<u32>)> = None;
         for len in 1..=word.len() {
             let text = &word[..len];
-            let q = ParsedQuery::parse(text, true);
+            let q = ParsedQuery::parse(text, true, true);
             let cands = prev.as_ref().filter(|(pq, _)| q.refines(pq)).map(|(_, ids)| ids.as_slice());
             let mode = if cands.is_some() { "refine" } else { "fresh " };
             let o = SearchOpts { scope: Scope::All, recent_cutoff: cutoff, now, candidates: cands, k: 300 };
@@ -94,8 +94,8 @@ fn main() {
     }
 
     println!("\nworst case: every query from scratch (no refinement), 20 runs each");
-    for text in ["e", "in", "inv", "invoice", "finance inv", "docs/rep", "xyzzyq"] {
-        let q = ParsedQuery::parse(text, true);
+    for text in ["e", "in", "inv", "invoice", "finance inv", "docs/rep", "xyzzyq", "inv -backup", r"/inv.*\.pdf$/", r"/e/"] {
+        let q = ParsedQuery::parse(text, true, true);
         let o = SearchOpts { scope: Scope::All, recent_cutoff: cutoff, now, candidates: None, k: 300 };
         let mut times: Vec<u128> = (0..20)
             .map(|_| {

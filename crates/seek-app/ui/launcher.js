@@ -6,6 +6,7 @@
   const results = $('results');
   const emptyEl = $('empty');
   const scopesEl = $('scopes');
+  const wordsEl = $('qwords');
 
   const SCOPES = [['all', 'All'], ['file', 'Files'], ['folder', 'Folders'], ['app', 'Apps'], ['recent', 'Recent']];
   const KIND = { file: 'Document', folder: 'Folder', app: 'Application' };
@@ -148,11 +149,84 @@
     sel = i >= 0 ? i : Math.min(sel, Math.max(hits.length - 1, 0));
   }
 
+  // ── query words ───────────────────────────────────────────────
+  // A finished word (space after it) becomes a pill in front of the box. The query sent to the
+  // engine is still plain text, so pills are only a view of it: `-word` is Exclude, and so on.
+  let words = [];
+  const query = () => [...words, input.value.trim()].join(' ').trim();
+  function wordKind(w) {
+    if (settings && settings.regex && w.length > 2 && w.startsWith('/') && w.endsWith('/')) return 'Regex';
+    if (w.length > 1 && w.startsWith('-')) return 'Exclude';
+    if (/^\.[a-z0-9]{1,10}$/i.test(w)) return 'Type';
+    if (/[\\/]/.test(w)) return 'Folder';
+    return 'Contains';
+  }
+  function pill(w, i) {
+    const kind = wordKind(w);
+    const text = kind === 'Exclude' ? w.slice(1) : w;
+    const p = document.createElement('span');
+    p.className = 'qw';
+    const label = document.createElement('span');
+    label.className = 'qw-kind';
+    if (kind === 'Contains' || kind === 'Exclude') {
+      const pick = document.createElement('select');
+      pick.setAttribute('aria-label', 'Find or leave out "' + text + '"');
+      for (const k of ['Contains', 'Exclude']) pick.add(new Option(k, k, false, k === kind));
+      pick.addEventListener('change', () => {
+        words[i] = pick.value === 'Exclude' ? '-' + text : text;
+        setWords();
+      });
+      label.append(pick);
+    } else {
+      label.textContent = kind;
+    }
+    const t = document.createElement('span');
+    t.className = 'qw-text';
+    t.textContent = text;
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'qw-x';
+    x.tabIndex = -1;
+    x.textContent = '×';
+    x.setAttribute('aria-label', 'Remove "' + text + '"');
+    x.addEventListener('click', () => {
+      words.splice(i, 1);
+      setWords();
+    });
+    p.append(label, t, x);
+    return p;
+  }
+  function renderWords() {
+    wordsEl.replaceChildren(...words.map(pill));
+    input.placeholder = words.length ? 'Add a word…' : 'Search files, folders, apps…';
+    $('qbox').scrollLeft = $('qbox').scrollWidth;
+  }
+  function setWords() {
+    renderWords();
+    input.focus();
+    sel = 0;
+    run();
+  }
+  // Whitespace ends a word (typed or pasted); the unfinished last one stays in the box.
+  function takeWords() {
+    const parts = input.value.split(/\s+/);
+    if (parts.length < 2) return;
+    input.value = parts.pop();
+    words.push(...parts.filter(Boolean));
+    renderWords();
+  }
+  function clearQuery() {
+    words = [];
+    input.value = '';
+    renderWords();
+  }
+
   // ── search ────────────────────────────────────────────────────
   async function run() {
     const my = ++seq;
     // Empty search box: no results, just the search bar (like Spotlight).
-    const idle = !input.value.trim();
+    const q = query();
+    const idle = !q;
     $('panel').classList.toggle('idle', idle);
     if (idle) {
       closeMenu();
@@ -168,7 +242,7 @@
     }
     let r;
     try {
-      r = await invoke('search', { q: input.value, scope });
+      r = await invoke('search', { q, scope });
     } catch (e) {
       console.error('search failed', e);
       if (my === seq) (shown = my), (pendingEnter = null);
@@ -1092,6 +1166,7 @@
 
   // ── input ─────────────────────────────────────────────────────
   input.addEventListener('input', () => {
+    takeWords();
     navMode = false;
     sel = 0;
     run();
@@ -1147,6 +1222,14 @@
       openQuickLook();
       return;
     }
+    // Backspace in an empty box takes the last pill back into the box, to edit or delete.
+    if (e.key === 'Backspace' && !input.value && words.length && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      input.value = words.pop();
+      renderWords();
+      run();
+      return;
+    }
     switch (e.key) {
       case 'ArrowDown': e.preventDefault(); navMode = true; select(sel + 1); return;
       case 'ArrowUp': e.preventDefault(); navMode = true; select(sel - 1); return;
@@ -1163,8 +1246,8 @@
       case 'Tab': e.preventDefault(); cycleScope(e.shiftKey ? -1 : 1); return;
       case 'Escape':
         e.preventDefault();
-        if (input.value) {
-          input.value = '';
+        if (query()) {
+          clearQuery();
           sel = 0;
           run();
         } else {
@@ -1213,7 +1296,7 @@
     invoke('open_settings');
   });
   document.addEventListener('mousedown', (e) => {
-    if (e.target !== input && !e.target.closest('.sel-dir, .ask')) e.preventDefault();
+    if (e.target !== input && !e.target.closest('.sel-dir, .ask, .qw-kind')) e.preventDefault();
   });
 
   // ── backend events ────────────────────────────────────────────
@@ -1228,7 +1311,7 @@
     if (!ask.hidden) closeAsk();
     navMode = false;
     if (settings && settings.clear_on_close) {
-      input.value = '';
+      clearQuery();
       sel = 0;
       scope = 'all';
       renderScopes();
@@ -1259,6 +1342,7 @@
     renderBrand();
     renderGroupSwitch();
     renderIndexer();
+    renderWords(); // the regex setting changes what a /word/ is
     detailCache.clear();
     run();
   });
@@ -1413,7 +1497,11 @@
     SeekTheme.apply(settings);
     renderBrand();
     renderGroupSwitch();
-    if (mock && !input.value) input.value = 'inv'; // the design's example state
+    // The design's example state; `?q=inv -backup ` opens the mock with pills.
+    if (mock && !query()) {
+      input.value = new URLSearchParams(location.search).get('q') ?? 'inv';
+      takeWords();
+    }
     run();
     input.focus();
     invoke('just_updated').then((yes) => {
