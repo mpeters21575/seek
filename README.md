@@ -428,8 +428,27 @@ Download `Seek_0.7.0_x64-setup.exe` (from the GitHub release, or `dist/` after a
 - Uninstall from *Settings → Apps*. Tick *Delete the application data* to also remove
   settings, history and the index caches.
 
-The installer is unsigned, so Windows shows *Unknown publisher* and SmartScreen warns on
-first run: choose *More info → Run anyway*. Only a code-signing certificate removes this.
+Until releases are code-signed, Windows shows *Unknown publisher* and SmartScreen warns on
+first run: choose *More info → Run anyway*. Signing is applied for with SignPath Foundation;
+see the code signing policy below.
+
+#### Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org). Signed files show *SignPath Foundation* as the
+publisher.
+
+- Authors and committers: [mpeters21575](https://github.com/mpeters21575)
+- Reviewers: every pull request from outside the team is reviewed by a committer before it is merged.
+- Approvers: [mpeters21575](https://github.com/mpeters21575) approves every signing request.
+
+Only `Seek.exe` and the installer built by GitHub Actions from this repository's tags are
+signed (`.github/workflows/release.yml`, setup in [docs/signing.md](docs/signing.md)).
+
+**Privacy.** Seek sends nothing about you, your files or your searches. Its only network
+traffic is asking GitHub for the latest release and downloading an update when you click it;
+GitHub sees your IP address, as with any visit. The automatic check is switched off with
+*Check automatically* in Settings, or for a whole PC with `policy.toml`.
 
 #### Updates
 
