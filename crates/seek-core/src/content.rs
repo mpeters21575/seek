@@ -133,7 +133,11 @@ const PROSE_EXTS: &[&str] = &["txt", "md", "markdown", "rst", "org", "adoc", "te
 
 /// Distinct words to keep for a file with this (lowercase) extension.
 fn token_cap(ext_lower: &str) -> usize {
-    if TEXT_EXTS.contains(&ext_lower) && !PROSE_EXTS.contains(&ext_lower) { MAX_TOKENS_PER_DATA_FILE } else { MAX_TOKENS_PER_DOC }
+    if TEXT_EXTS.contains(&ext_lower) && !PROSE_EXTS.contains(&ext_lower) {
+        MAX_TOKENS_PER_DATA_FILE
+    } else {
+        MAX_TOKENS_PER_DOC
+    }
 }
 const MAX_DOCS: usize = 250_000;
 const MAX_TOKENS_PER_TERM: usize = 512;
