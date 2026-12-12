@@ -20,9 +20,11 @@ jobs:
     name: Build and publish the installer
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      # Pinned to commits: this job holds the update signing key, the root of trust for
+      # every installed copy. Bump the SHAs by hand (comment says which version).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Version matches the tag
         shell: bash
         run: |
@@ -31,7 +33,7 @@ jobs:
       - name: Engine tests
         run: cargo test -p seek-core
       - name: Install the Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: cargo install tauri-cli --version "=2.13.0" --locked
       # With a code-signing certificate in the secrets SEEK_CODESIGN_PFX (the .pfx,
       # base64) and SEEK_CODESIGN_PASSWORD, Seek.exe and the installer get an
       # Authenticode signature (no SmartScreen warning, AppLocker publisher rules).
@@ -55,13 +57,16 @@ jobs:
           cargo tauri build --bundles nsis --config "{\"bundle\":{\"windows\":{\"signCommand\":{\"cmd\":\"pwsh\",\"args\":[\"-NoProfile\",\"-File\",\"$script\",\"%1\"]}}}}"
           # The update signature below covers the file as it is now, Authenticode signature included.
           powershell -NoProfile -Command "if ((Get-AuthenticodeSignature '../../target/release/Seek.exe').SignerCertificate -eq \$null) { exit 1 }" || { echo "Seek.exe was not signed"; exit 1; }
+      # Built before the key is in the environment: no build script sees it.
+      - name: Build the update signer
+        run: cargo build -q --release -p seek-sign
       - name: Sign Seek.exe for updates
         shell: bash
         env:
           SEEK_SIGNING_KEY: ${{ secrets.SEEK_SIGNING_KEY }}
         run: |
           [ -n "$SEEK_SIGNING_KEY" ] || { echo "The SEEK_SIGNING_KEY secret is missing; refusing to publish an unsigned update"; exit 1; }
-          cargo run -q -p seek-sign -- sign target/release/Seek.exe "${GITHUB_REF_NAME#v}"
+          target/release/seek-sign sign target/release/Seek.exe "${GITHUB_REF_NAME#v}"
       - name: Publish the release
         shell: bash
         env:

@@ -85,12 +85,14 @@
   // older reply could land last and undo the newer change.
   let saveQueue = Promise.resolve();
   let saveSeq = 0;
+  let saving = 0; // saves sent and not yet answered
   function save(patch, onError) {
     const next = structuredClone(st.settings);
     patch(next);
     st.settings = next; // optimistic, so the UI responds instantly
     render();
     const mine = ++saveSeq;
+    saving++;
     saveQueue = saveQueue.then(async () => {
       const seqAtRequest = autostartSeq;
       try {
@@ -106,6 +108,7 @@
         if (onError) onError(String(e));
         else hint = String(e);
       }
+      saving--;
       render();
     });
     return saveQueue;
@@ -367,6 +370,14 @@
   // Keep the "Follow system" preview in step when the OS switches light/dark.
   matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
     if (st && st.settings.theme === 'system') render();
+  });
+  // Saved from elsewhere (the launcher's Ctrl+G grouping, …): show it, or the next
+  // save here would send the old value back. Our own saves answer for themselves.
+  listen('seek://settings', (e) => {
+    if (st && saving === 0) {
+      st.settings = e.payload;
+      render();
+    }
   });
   listen('seek://system-theme', (e) => {
     SeekTheme.system = e.payload;

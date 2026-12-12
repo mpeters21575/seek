@@ -84,6 +84,25 @@ impl Policy {
         }
     }
 
+    /// What to save as the user's own settings: `s` with every key the policy fixes
+    /// put back to `own` (the user's file), and without the policy's skip rules the
+    /// user didn't have. Lifting the policy then brings back the user's choices.
+    pub fn unapply(&self, s: &mut Settings, own: &Settings) {
+        let keep = |to: &mut bool, own: bool, fixed: Option<bool>| {
+            if fixed.is_some() {
+                *to = own;
+            }
+        };
+        keep(&mut s.disable_updates, own.disable_updates, self.disable_updates);
+        keep(&mut s.check_updates, own.check_updates, self.check_updates);
+        keep(&mut s.confirm_run, own.confirm_run, self.confirm_run);
+        keep(&mut s.index.contents, own.index.contents, self.index.contents);
+        keep(&mut s.index.hidden, own.index.hidden, self.index.hidden);
+        keep(&mut s.index.external, own.index.external, self.index.external);
+        let has = |list: &[String], rule: &str| list.iter().any(|r| r.trim().eq_ignore_ascii_case(rule.trim()));
+        s.index.skip.retain(|r| !has(&self.index.skip, r) || has(&own.index.skip, r));
+    }
+
     /// Names of the switches the Settings window must show as fixed.
     pub fn locked(&self) -> Vec<&'static str> {
         [
@@ -122,6 +141,21 @@ mod tests {
         assert_eq!(p.locked(), vec!["confirm_run", "contents"]);
         p.apply(&mut s);
         assert_eq!(s.index.skip.len(), before + 1, "applying twice adds nothing");
+    }
+
+    #[test]
+    fn the_users_file_keeps_the_users_choices() {
+        let p: Policy = toml::from_str("disable_updates = true\n[index]\ncontents = false\nskip = [\"Finance\", \"Mine\"]\n").unwrap();
+        let own =
+            Settings { disable_updates: false, index: crate::settings::IndexSettings { contents: true, skip: vec!["mine".into()], ..Default::default() }, ..Settings::default() };
+        let mut shown = own.clone();
+        p.apply(&mut shown);
+        shown.theme = "light".into(); // the one thing the user changed
+        let mut saved = shown.clone();
+        p.unapply(&mut saved, &own);
+        assert!(!saved.disable_updates && saved.index.contents);
+        assert_eq!(saved.index.skip, vec!["mine".to_string()]);
+        assert_eq!(saved.theme, "light");
     }
 
     #[test]
