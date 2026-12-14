@@ -3819,7 +3819,7 @@ dependencies = [
 
 [[package]]
 name = "seek"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -3848,7 +3848,7 @@ dependencies = [
 
 [[package]]
 name = "seek-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",
@@ -3880,7 +3880,7 @@ dependencies = [
 
 [[package]]
 name = "seek-sign"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "minisign",
  "minisign-verify",
