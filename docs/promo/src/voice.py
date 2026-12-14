@@ -14,12 +14,13 @@ LINES = [
     (27.6, "Every word becomes a pill. Flip one to exclude it."),
     (31.7, "Or match names with a regex."),
     (34.1, "Every Git repository is one result, its history a space away."),
-    (38.9, "Hidden files are marked, so nothing surprises you."),
-    (42.0, "A download? Seek asks before it runs, and never reads your passwords."),
-    (46.0, "Every setting explains itself, and IT can lock them for the whole company."),
-    (50.9, "Seek shows what it's indexing, and updates itself in one click."),
-    (55.2, "Dark, light, or follow Windows. Your colours, your logo."),
-    (59.5, "Seek. Free, open source, and nothing leaves your PC."),
+    (38.8, "PDFs and Word files preview as a real page."),
+    (42.9, "Hidden files are marked, so nothing surprises you."),
+    (46.0, "A download? Seek asks before it runs, and never reads your passwords."),
+    (50.0, "Every setting explains itself, and IT can lock them for the whole company."),
+    (54.9, "Seek shows what it's indexing, and updates itself in one click."),
+    (59.2, "Dark, light, or follow Windows. Your colours, right down to the icons."),
+    (63.5, "Seek. Free, open source, and nothing leaves your PC."),
 ]
 out = []
 for i, (t, text) in enumerate(LINES):

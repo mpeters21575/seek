@@ -84,6 +84,7 @@
   <div class="chip" id="chip10"><b>Exclude</b> · <b>.pdf</b> · one click each</div>
   <div class="chip" id="chip13"><b>/^inv.*pdf$/</b> on every name</div>
   <div class="chip" id="chip14">Branch · remote · <b>commit graph</b></div>
+  <div class="chip" id="chip15">PDF · Word · RTF as a <b>page</b></div>
   <div class="chip" id="chip11">Passwords &amp; keys: <b>never read</b></div>
   <div class="chip" id="chip12">Locked by <b>IT</b> with one file</div>
   <div id="end">
@@ -138,8 +139,8 @@ function card(el, o) {
 }
 
 window.HZX = 600; window.HZY = 520; window.HZS = 1.2;
-// The 0.7.0 scenes play in a gap at CUT; every older scene runs on the warped clock t.
-const CUT = 24.85, GAP = 25.85;
+// The 0.7.0 and 0.8.0 scenes play in a gap at CUT; every older scene runs on the warped clock t.
+const CUT = 24.85, GAP = 29.85;
 window.render = (rt) => {
   const t = rt < CUT ? rt : rt < CUT + GAP ? CUT : rt - GAP;
   const nz = inOut(lin(rt, CUT, CUT + .6)) * (1 - inOut(lin(rt, CUT + GAP - .6, CUT + GAP)));
@@ -188,21 +189,22 @@ window.render = (rt) => {
         pop = back(lin(t, 18.0, 18.5)) * (1 - inOut(lin(t, 24.6, 25.0))), exit = inOut(lin(t, 32.8, 33.5)),
         hz = inOut(lin(t, 24.9, 25.6)) * (1 - inOut(lin(t, 28.5, 29.2)));
     const sway = Math.sin(rt * .55) * 7;
-    const sOn = inOut(lin(rt, 45.8, 46.4)) * (1 - inOut(lin(rt, 50.1, 50.7))); const fanS = inOut(lin(t, 29.2, 30.0)) * (1 - exit);
+    const dz = inOut(lin(rt, 39.3, 39.9)) * (1 - inOut(lin(rt, 41.9, 42.5))); // zoom on the page preview
+    const sOn = inOut(lin(rt, 49.8, 50.4)) * (1 - inOut(lin(rt, 54.1, 54.7))); const fanS = inOut(lin(t, 29.2, 30.0)) * (1 - exit);
     card($('main'), {
-      op: fly * (1 - exit) * (1 - sOn), x: -zoom * 70 - hz * HZX, y: Math.sin(rt * 1.1) * 8 + nz * 70 + zoom * 170 + hz * HZY - exit * 300 + (1 - fly) * 200,
+      op: fly * (1 - exit) * (1 - sOn), x: -zoom * 70 - hz * HZX - dz * 330, y: Math.sin(rt * 1.1) * 8 + nz * 70 + zoom * 170 + hz * HZY + dz * 90 - exit * 300 + (1 - fly) * 200,
       z: -1500 * (1 - fly) + pop * 90 - exit * 1400 - sOn * 700,
-      rx: 48 * (1 - fly) + 7 * (1 - zoom) * (1 - hz) - exit * 30, ry: (sway - 6) * (1 - zoom) * (1 - hz) * (1 - lin(t, 29.2, 29.8)) + (1 - fly) * -25,
-      s: 1.18 + nz * .03 + zoom * .2 + hz * HZS + pop * .04 - fanS * .3,
+      rx: 48 * (1 - fly) + 7 * (1 - zoom) * (1 - hz) - exit * 30, ry: (sway - 6) * (1 - zoom) * (1 - hz) * (1 - dz) * (1 - lin(t, 29.2, 29.8)) + (1 - fly) * -25,
+      s: 1.18 + nz * .03 + zoom * .2 + hz * HZS + dz * .6 + pop * .04 - fanS * .3,
     });
-    card($('set'), { op: sOn, x: mix(330, -330, inOut(lin(rt, 46.3, 50.0))), y: 60, z: -700 * (1 - sOn), rx: 3, ry: (1 - sOn) * -30 + Math.sin(rt * .55) * 3, s: 1.75 });
+    card($('set'), { op: sOn, x: mix(330, -330, inOut(lin(rt, 50.3, 54.0))), y: 60, z: -700 * (1 - sOn), rx: 3, ry: (1 - sOn) * -30 + Math.sin(rt * .55) * 3, s: 1.75 });
     $('set').style.display = sOn > 0 ? '' : 'none';
     $('main').querySelector('.shine').style.backgroundPosition = `${mix(120, -120, lin(t, 7.6, 8.6))}% 0`;
     const fan = out3(lin(t, 29.3, 30.2)) * (1 - exit);
     card($('side1'), { op: fan, x: -250 * fan, y: -400 * fan + Math.sin(t * 1.1 + 1) * 8, z: -260 * fan - exit * 1200, ry: 24 * fan, rx: 6, s: .82 });
     card($('side2'), { op: fan, x: 250 * fan, y: 400 * fan + Math.sin(t * 1.1 + 2) * 8, z: -260 * fan - exit * 1200, ry: -24 * fan, rx: 6, s: .82 });
     $('side1').style.display = $('side2').style.display = (t < 29.2 || t > 33.6) ? 'none' : '';
-    const rp = lin(t, 13.3, 13.7) * (1 - lin(t, 15.9, 16.2)) + lin(rt, 25.5, 25.7) * (1 - lin(rt, 27.2, 27.4)) + lin(rt, 29.0, 29.2) * (1 - lin(rt, 30.3, 30.5)) + lin(rt, 39.7, 40.1) * (1 - lin(rt, 41.4, 41.7));
+    const rp = lin(t, 13.3, 13.7) * (1 - lin(t, 15.9, 16.2)) + lin(rt, 25.5, 25.7) * (1 - lin(rt, 27.2, 27.4)) + lin(rt, 29.0, 29.2) * (1 - lin(rt, 30.3, 30.5)) + lin(rt, 39.5, 39.9) * (1 - lin(rt, 42.0, 42.3)) + lin(rt, 43.7, 44.1) * (1 - lin(rt, 45.4, 45.7));
     $('ring').style.opacity = rp * (.75 + .25 * Math.sin(rt * 9));
     $('ring').style.transform = `scale(${1.04 + .04 * Math.sin(rt * 9)})`;
   }
@@ -224,10 +226,11 @@ window.render = (rt) => {
   chip('chip10', 29.6, 31.4, 1640, rt);
   chip('chip13', 32.3, 33.8, 1640, rt);
   chip('chip14', 34.6, 38.4, 1680, rt);
-  chip('chip7', 39.7, 41.5, 1640, rt);
-  chip('chip8', 43.5, 44.6, 1640, rt);
-  chip('chip11', 44.7, 45.6, 1640, rt);
-  chip('chip12', 48.5, 50.2, 1780, rt);
+  chip('chip15', 39.4, 42.2, 1640, rt);
+  chip('chip7', 43.7, 45.5, 1640, rt);
+  chip('chip8', 47.5, 48.6, 1640, rt);
+  chip('chip11', 48.7, 49.6, 1640, rt);
+  chip('chip12', 52.5, 54.2, 1780, rt);
 
   // end card
   { const el = $('end'), p = lin(t, 33.1, 33.9);

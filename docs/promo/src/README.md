@@ -11,8 +11,8 @@
 - `synth.py`: music and sound effects, generated in code. `voice.py`: the voice-over (Kokoro,
   voice `af_heart`).
 
-Timeline (63.75 s): search box 0–3.5 s, logo 3.4, hotkey 5.3, typing 7.9, duplicates 12.6,
+Timeline (67.75 s): search box 0–3.5 s, logo 3.4, hotkey 5.3, typing 7.9, duplicates 12.6,
 Quick Look 16.6, old Office files 21.4, scopes 24.9, pills and Exclude 27.5, regex 31.6, Git 34.0,
-hidden files 38.7, run question 41.9, settings 45.8, indexer and update 50.5, themes 55.0,
-end card 58.9. Everything from the scopes to the settings sits in a gap in `stage.html`
-(`CUT`, `GAP`); the scenes before and after it run on the original clock.
+documents as a page 38.6, hidden files 42.7, run question 45.9, settings 49.8, indexer and update
+54.5, themes 59.0, end card 62.9. Everything from the scopes to the settings sits in a gap in
+`stage.html` (`CUT`, `GAP`); the scenes before and after it run on the original clock.

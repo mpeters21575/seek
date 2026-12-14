@@ -9,24 +9,12 @@
 <p><sub><b>IN THIS ISSUE</b></sub></p>
 
 <table>
-<tr>
-<td width="33%" valign="top">
-<b>01</b> &nbsp;<a href="#the-search-windows-never-shipped">The story</a><br>
-<b>02</b> &nbsp;<a href="#a-look-around">A look around</a><br>
-<b>03</b> &nbsp;<a href="#measured-not-estimated">Measured, not estimated</a>
-</td>
-<td width="33%" valign="top">
-<b>04</b> &nbsp;<a href="#built-to-run-for-weeks">Built to run for weeks</a><br>
-<b>05</b> &nbsp;<a href="#why-it-is-fast">Why it is fast</a><br>
-<b>06</b> &nbsp;<a href="#the-field-guide">The field guide</a>
-</td>
-<td width="33%" valign="top">
-<b>07</b> &nbsp;<a href="#getting-it">Getting it</a><br>
-<b>08</b> &nbsp;<a href="#back-pages">Back pages</a> &middot; <a href="#whats-next">Roadmap</a><br>
-<b>09</b> &nbsp;<a href="#contributing">Contributing</a>
-</td>
-</tr>
+<tr><td><b>01</b>&nbsp;&nbsp;<a href="#the-search-windows-never-shipped">The&nbsp;story</a></td><td><b>04</b>&nbsp;&nbsp;<a href="#built-to-run-for-weeks">Built&nbsp;to&nbsp;run&nbsp;for&nbsp;weeks</a></td><td><b>07</b>&nbsp;&nbsp;<a href="#getting-it">Getting&nbsp;it</a></td></tr>
+<tr><td><b>02</b>&nbsp;&nbsp;<a href="#a-look-around">A&nbsp;look&nbsp;around</a></td><td><b>05</b>&nbsp;&nbsp;<a href="#why-it-is-fast">Why&nbsp;it&nbsp;is&nbsp;fast</a></td><td><b>08</b>&nbsp;&nbsp;<a href="#back-pages">Back&nbsp;pages</a></td></tr>
+<tr><td><b>03</b>&nbsp;&nbsp;<a href="#measured-not-estimated">Measured,&nbsp;not&nbsp;estimated</a></td><td><b>06</b>&nbsp;&nbsp;<a href="#the-field-guide">The&nbsp;field&nbsp;guide</a></td><td><b>09</b>&nbsp;&nbsp;<a href="#contributing">Contributing</a></td></tr>
 </table>
+
+<p><sub>ALSO &nbsp;<a href="#released-so-far">Released so far</a> &nbsp;&middot;&nbsp; <a href="#whats-next">Roadmap</a></sub></p>
 
 <br>
 
@@ -536,6 +524,35 @@ benchmark: `cargo run --release -p seek-core --example bench -- C:\Users\you`.
 <sub><b>08</b> &nbsp;/&nbsp; BACK PAGES</sub>
 
 ## Back pages
+
+### Released so far
+
+| Feature | Version |
+|---|---|
+| Git repositories as one result, with a commit graph | 0.8.0 |
+| Words as pills, with *Exclude* (`-word`) | 0.8.0 |
+| Regular expressions (`/…/`) | 0.8.0 |
+| Documents preview as a page | 0.8.0 |
+| Icons follow the accent colour | 0.8.0 |
+| New installs index the whole system drive | 0.8.0 |
+| *Updates & about* in Settings | 0.7.0 |
+| Ask before running downloads | 0.7.0 |
+| Secrets stay out of document search | 0.7.0 |
+| ZIP contents and Explorer thumbnails in the preview | 0.7.0 |
+| Hidden files marked | 0.7.0 |
+| `policy.toml` for administrators | 0.7.0 |
+| Signed updates | 0.6.1 |
+| Resizable launcher | 0.6.1 |
+| An explanation (i) for every setting | 0.6.1 |
+| Updates itself | 0.6.0 |
+| Office 97–2003 files (`.doc`, `.xls`, `.ppt`) | 0.6.0 |
+| Indexer status in the header | 0.6.0 |
+| Extension filter (`invoice .pdf`) | 0.5.1 |
+| Duplicates folded into one result | 0.5.1 |
+| Quick Look for Word, Excel and PowerPoint | 0.5.1 |
+| Own logo, accent colour and company name | 0.5.1 |
+
+Full notes per version: [docs/releases](docs/releases).
 
 ### Where things live
 
