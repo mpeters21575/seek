@@ -19,9 +19,9 @@
   --placeholder: #7d7a73;
   --icon-bg: #24221e;
   --hidden-line: #4a463e;
-  --icon-file: #c9c5bb;
-  --icon-app: #8fc3ff;
-  /* File-type tints, muted so the list stays calm. */
+  /* File, folder and app icons follow the accent. */
+  --icon-tint: var(--accent);
+  /* Type tints: the lanes of the git graph use them. */
   --fi-pdf: #f0857a; --fi-doc: #7fb1f5; --fi-sheet: #74c98f; --fi-slide: #f2a65e; --fi-image: #c39af2;
   --fi-video: #f08fb8; --fi-audio: #5fc9c0; --fi-archive: #d9b96a; --fi-code: #8fd0e8; --fi-text: #c9c5bb;
   --fi-data: #b4b0a6; --fi-font: #d8a5d0;
@@ -44,7 +44,7 @@ html[data-theme="light"] {
   --accent-text: color-mix(in srgb, var(--accent) 62%, #000);
   --panel: #f7f5f0; --panel-border: #d8d4ca; --divider: #e3dfd6; --aside: #f1eee7; --footer: #efece5;
   --text: #24221e; --text-strong: #1b1a17; --muted: #7a766d; --muted-2: #6b675f; --placeholder: #9a968d;
-  --icon-bg: #ebe7de; --hidden-line: #b9b4a8; --icon-file: #5f5b53; --icon-app: #2f78c4; --hover: #efebe3; --kbd-border: #d0ccc2;
+  --icon-bg: #ebe7de; --hidden-line: #b9b4a8; --icon-tint: var(--accent-text); --hover: #efebe3; --kbd-border: #d0ccc2;
   --badge-bg: #efece5; --pill-border: #d8d4ca; --pill-text: #4a463e; --pill-on-text: #1b1a17;
   --shadow: 0 40px 120px rgba(40,30,10,0.28), 0 0 0 1px rgba(0,0,0,0.08);
   --fi-pdf: #c8463a; --fi-doc: #2f6fc4; --fi-sheet: #2e8a4c; --fi-slide: #c4661e; --fi-image: #7d4fc4;
@@ -58,7 +58,7 @@ html[data-theme="light"] {
     --accent-text: color-mix(in srgb, var(--accent) 62%, #000);
     --panel: #f7f5f0; --panel-border: #d8d4ca; --divider: #e3dfd6; --aside: #f1eee7; --footer: #efece5;
     --text: #24221e; --text-strong: #1b1a17; --muted: #7a766d; --muted-2: #6b675f; --placeholder: #9a968d;
-    --icon-bg: #ebe7de; --hidden-line: #b9b4a8; --icon-file: #5f5b53; --icon-app: #2f78c4; --hover: #efebe3; --kbd-border: #d0ccc2;
+    --icon-bg: #ebe7de; --hidden-line: #b9b4a8; --icon-tint: var(--accent-text); --hover: #efebe3; --kbd-border: #d0ccc2;
     --badge-bg: #efece5; --pill-border: #d8d4ca; --pill-text: #4a463e; --pill-on-text: #1b1a17;
     --shadow: 0 40px 120px rgba(40,30,10,0.28), 0 0 0 1px rgba(0,0,0,0.08);
     --fi-pdf: #c8463a; --fi-doc: #2f6fc4; --fi-sheet: #2e8a4c; --fi-slide: #c4661e; --fi-image: #7d4fc4;
@@ -235,16 +235,8 @@ html.resizing .row { pointer-events: none; }
 .row:focus { outline: none; }
 .icon {
   width: 32px; height: 32px; flex-shrink: 0; border-radius: 8px; display: flex; align-items: center; justify-content: center;
-  background: var(--icon-bg); color: var(--icon-file);
+  background: var(--icon-bg); color: var(--icon-tint);
 }
-.icon.folder { color: var(--accent); }
-.icon.app { color: var(--icon-app); }
-.icon.f-pdf { color: var(--fi-pdf); } .icon.f-doc { color: var(--fi-doc); } .icon.f-sheet { color: var(--fi-sheet); }
-.icon.f-slide { color: var(--fi-slide); } .icon.f-image { color: var(--fi-image); } .icon.f-video { color: var(--fi-video); }
-.icon.f-audio { color: var(--fi-audio); } .icon.f-archive { color: var(--fi-archive); } .icon.f-code { color: var(--fi-code); }
-.icon.f-text { color: var(--fi-text); } .icon.f-data { color: var(--fi-data); } .icon.f-font { color: var(--fi-font); }
-.icon.f-app { color: var(--icon-app); }
-.icon.git { color: var(--accent); }
 .git-tail { color: var(--accent-text); }
 .icon svg { width: 18px; height: 18px; }
 .ql-head .icon svg { width: 20px; height: 20px; }
@@ -301,8 +293,7 @@ html.no-preview .aside { display: none; }
           mask-image: linear-gradient(to bottom, #000 75%, transparent);
 }
 .badge li { display: flex; align-items: center; gap: 8px; height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.badge li svg { flex-shrink: 0; width: 13px; height: 13px; color: var(--icon-file); }
-.badge li.folder svg { color: var(--accent); }
+.badge li svg { flex-shrink: 0; width: 13px; height: 13px; color: var(--icon-tint); }
 .sel-text { display: flex; flex-direction: column; gap: 6px; }
 .sel-name { font-family: 'Space Grotesk', Inter, sans-serif; font-size: 18px; font-weight: 600; color: var(--text-strong); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .sel-dir { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--muted-2); overflow-wrap: anywhere; line-height: 1.5; user-select: text; }
@@ -446,8 +437,7 @@ html[data-theme="light"] .settings-link:hover { color: var(--accent); }
 .ql-folder { list-style: none; margin: 0; padding: 14px; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 12px; }
 .ql-folder li { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border-radius: 8px; font-size: 13px; min-width: 0; }
 .ql-folder li:hover { background: var(--hover); }
-.ql-folder li svg { flex-shrink: 0; width: 15px; height: 15px; color: var(--icon-file); }
-.ql-folder li.folder svg { color: var(--accent); }
+.ql-folder li svg { flex-shrink: 0; width: 15px; height: 15px; color: var(--icon-tint); }
 .ql-folder .nm { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ql-folder .sz { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--muted); flex-shrink: 0; }
 .brand-logo img[hidden], .brand-logo span[hidden] { display: none; }
