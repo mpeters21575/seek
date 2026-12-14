@@ -1075,7 +1075,7 @@ impl Engine {
                 // The `.git` result shows the repository only: Seek never lists what is inside.
                 let mut d = if rules::is_git(file_name(path)) {
                     let modified = std::fs::symlink_metadata(path).map_or_else(|_| "—".into(), |m| format::modified(system_time_to_unix(m.modified())));
-                    Details { badge: "GIT".into(), kind_label: String::new(), size: "—".into(), modified, preview: preview::Preview::None, stale: false, git: None }
+                    Details { badge: "GIT".into(), kind_label: String::new(), size: "—".into(), modified, preview: preview::Preview::None, stale: false, paper: false, git: None }
                 } else {
                     preview::details(path, kind, self.settings.read().preview)
                 };
@@ -1097,19 +1097,27 @@ impl Engine {
             d.stale = true;
             return d;
         }
-        preview::details(path, kind, true)
+        let paper = preview::is_page(path);
+        // A PDF: the real first page as Windows draws it, when a thumbnail handler is
+        // installed. It looks like the document; extracted text has no layout.
+        if paper && search::ext_of(file_name(path)).eq_ignore_ascii_case("pdf") {
+            if let Some(page) = self.thumbnail(path) {
+                let mut d = preview::details(path, kind, false);
+                d.preview = page;
+                d.paper = true;
+                return d;
+            }
+        }
+        let mut d = preview::details(path, kind, true);
+        d.paper = paper && matches!(d.preview, preview::Preview::Text { .. });
+        d
     }
 
     /// Fill an empty preview with the shell's thumbnail, for the file types that
     /// may have one. One helper at a time, and none for a selection already left.
     fn with_thumbnail(&self, mut d: Details, path: &str, gen: u64) -> Details {
         let ext = search::ext_of(file_name(path)).to_ascii_lowercase();
-        if d.preview != preview::Preview::None || !crate::thumb::worth_asking(&ext) {
-            return d;
-        }
-        let Some(thumbnailer) = self.thumbnailer.read().clone() else { return d };
-        // Online-only: a thumbnail would download the file.
-        if walk::cloud_only(Path::new(path)) {
+        if d.preview != preview::Preview::None || !crate::thumb::worth_asking(&ext) || self.thumbnailer.read().is_none() {
             return d;
         }
         let _one_at_a_time = self.heavy_preview.lock();
@@ -1117,11 +1125,23 @@ impl Engine {
             d.stale = true;
             return d;
         }
-        if let Some(bmp) = thumbnailer(path).filter(|b| crate::thumb::is_thumbnail(b)) {
-            use base64::Engine as _;
-            d.preview = preview::Preview::Image { src: format!("data:image/bmp;base64,{}", base64::engine::general_purpose::STANDARD.encode(bmp)) };
+        if let Some(picture) = self.thumbnail(path) {
+            d.preview = picture;
         }
         d
+    }
+
+    /// The shell's thumbnail of a file, from the helper process. The caller holds the
+    /// heavy-preview lock, so one helper runs at a time.
+    fn thumbnail(&self, path: &str) -> Option<preview::Preview> {
+        let thumbnailer = self.thumbnailer.read().clone()?;
+        // Online-only: a thumbnail would download the file.
+        if walk::cloud_only(Path::new(path)) {
+            return None;
+        }
+        let bmp = thumbnailer(path).filter(|b| crate::thumb::is_thumbnail(b))?;
+        use base64::Engine as _;
+        Some(preview::Preview::Image { src: format!("data:image/bmp;base64,{}", base64::engine::general_purpose::STANDARD.encode(bmp)) })
     }
 
     /// Open (or reveal) and remember it for "Rank by recent use".
@@ -1949,6 +1969,22 @@ mod tests {
         assert_eq!(e.details(&tool, Kind::File).preview, preview::Preview::None);
         assert_eq!(e.details(&fake, Kind::File).preview, preview::Preview::None, "anything but a small bitmap is dropped");
         assert_eq!(*asked.lock(), vec!["photo.HEIC", "fake.psd"], "only asked where a thumbnail is likely");
+
+        // A PDF shows its real first page when the helper has one, as a sheet of paper.
+        let pdf = file("letter.pdf", &content::tests::make_pdf(&["Dear reader, the okapi report is attached."]));
+        let d = e.details(&pdf, Kind::File);
+        assert!(picture(&d) && d.paper);
+        // No thumbnail (no handler installed, or rubbish from the helper): the text, still as paper.
+        for answer in [None, Some(b"not a bitmap".to_vec())] {
+            e.set_thumbnailer(Arc::new(move |_: &str| answer.clone()));
+            let d = e.details(&pdf, Kind::File);
+            assert!(matches!(&d.preview, preview::Preview::Text { text } if text.contains("okapi")) && d.paper, "{d:?}");
+        }
+        // Plain text is not a page, and a damaged PDF has nothing to draw.
+        assert!(!e.details(&notes, Kind::File).paper);
+        let broken = e.details(&file("broken.pdf", b"%PDF-1.4 nothing"), Kind::File);
+        assert!(broken.preview == preview::Preview::None && !broken.paper);
+        assert!(preview::is_page("a.DOCX") && preview::is_page("a.rtf") && !preview::is_page("a.xlsx") && !preview::is_page("a.pptx") && !preview::is_page("a.md"));
     }
 
     #[test]

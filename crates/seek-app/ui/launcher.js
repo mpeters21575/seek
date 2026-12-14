@@ -467,17 +467,24 @@
     row.scrollIntoView({ block: 'nearest' });
   }
 
-  function setBadge(h, preview, badgeText) {
+  // `paper`: the preview is a page of a document, drawn as a sheet of paper.
+  function setBadge(h, preview, badgeText, paper) {
     const badge = $('badge');
     badge.replaceChildren();
     badge.className = 'badge';
     const p = preview || { type: 'none' };
     if (p.type === 'image') {
-      badge.classList.add('rich', 'image');
+      badge.classList.add('rich', paper ? 'paper' : 'image');
       const img = document.createElement('img');
       img.alt = '';
       img.src = p.src;
       badge.appendChild(img);
+    } else if (p.type === 'text' && paper) {
+      badge.classList.add('rich', 'paper');
+      const page = document.createElement('div');
+      page.className = 'page';
+      page.textContent = p.text;
+      badge.appendChild(page);
     } else if (p.type === 'text') {
       badge.classList.add('rich');
       const pre = document.createElement('pre');
@@ -554,7 +561,7 @@
     $('sel-kind').textContent = d.kind_label;
     $('sel-size').textContent = d.size;
     $('sel-mod').textContent = d.modified;
-    setBadge(h, d.preview, d.badge);
+    setBadge(h, d.preview, d.badge, d.paper);
     gitDetails(d.git);
   }
 

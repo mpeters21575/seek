@@ -8,3 +8,4 @@ Draft notes for the next release. One line per merged change; turned into `vX.Y.
 - Settings: index numbers at a glance, hotkey presets in a grid, and a note that the look preview is only an example.
 - **New installs on Windows search the whole system drive.** The default location is `C:\` instead of your user folder, so folders such as `C:\Projects` are found. `C:\Windows` and both `Program Files` folders are left out (remove them under *Always skip* if you want them). Existing installs keep their locations.
 - **Icons follow your accent colour.** File, folder and app icons use the accent instead of a colour per file type; in the light theme a darker shade of it, so they stay readable.
+- **Documents preview as a page.** PDF, Word and RTF files show in the preview as a sheet of paper instead of a block of code-style text. A PDF shows its real first page when Windows can supply one.

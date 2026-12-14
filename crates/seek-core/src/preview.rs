@@ -35,6 +35,10 @@ pub struct Details {
     /// the UI must not cache this result.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub stale: bool,
+    /// The preview is a page of a document (PDF, Word, RTF): the UI draws it as a sheet of
+    /// paper instead of as raw text.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paper: bool,
     /// Branch, remote and recent activity, when the item is a git repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<crate::git::Summary>,
@@ -49,6 +53,14 @@ pub fn heavy_preview(path: &str) -> bool {
 /// PDF, RTF, OpenDocument and every Word, Excel and PowerPoint format, old and new.
 fn is_document(ext_lower: &str) -> bool {
     matches!(ext_lower, "pdf" | "rtf") || content::office_family(ext_lower).is_some() || crate::legacy::format(ext_lower).is_some()
+}
+
+/// Documents whose preview reads as a page of text: PDF, RTF and every Word format.
+/// Not spreadsheets and slides, whose text is cells and bullet points.
+pub fn is_page(path: &str) -> bool {
+    let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = ext_upper(&name).to_lowercase();
+    matches!(ext.as_str(), "pdf" | "rtf") || doc_layout(&ext) == Some("docx")
 }
 
 /// How the launcher lays out an Office document: `docx` (pages), `xlsx` (sheets) or `pptx` (slides).
@@ -91,7 +103,16 @@ fn image_mime(ext: &str) -> Option<&'static str> {
 pub fn details(path: &str, kind: Kind, with_preview: bool) -> Details {
     let name = Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if kind == Kind::App {
-        return Details { badge: "APP".into(), kind_label: kind.label().into(), size: "—".into(), modified: "—".into(), preview: Preview::None, stale: false, git: None };
+        return Details {
+            badge: "APP".into(),
+            kind_label: kind.label().into(),
+            size: "—".into(),
+            modified: "—".into(),
+            preview: Preview::None,
+            stale: false,
+            paper: false,
+            git: None,
+        };
     }
     let md = std::fs::metadata(path).ok();
     let modified = md.as_ref().map(|m| crate::format::modified(crate::types::system_time_to_unix(m.modified()))).unwrap_or_else(|| "—".into());
@@ -112,7 +133,7 @@ pub fn details(path: &str, kind: Kind, with_preview: bool) -> Details {
         children.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
         children.truncate(FOLDER_CHILDREN);
         let preview = if with_preview && !children.is_empty() { Preview::Folder { children } } else { Preview::None };
-        return Details { badge: "/".into(), kind_label: Kind::Folder.label().into(), size: crate::format::items(n), modified, preview, stale: false, git: None };
+        return Details { badge: "/".into(), kind_label: Kind::Folder.label().into(), size: crate::format::items(n), modified, preview, stale: false, paper: false, git: None };
     }
     let ext = ext_upper(&name);
     let len = md.as_ref().map(|m| m.len()).unwrap_or(0);
@@ -123,6 +144,7 @@ pub fn details(path: &str, kind: Kind, with_preview: bool) -> Details {
         modified,
         preview: if with_preview && md.is_some() { file_preview(path, &ext.to_lowercase(), len) } else { Preview::None },
         stale: false,
+        paper: false,
         git: None,
     }
 }
