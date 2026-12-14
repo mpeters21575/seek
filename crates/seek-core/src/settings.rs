@@ -94,11 +94,21 @@ impl Default for IndexSettings {
         } else {
             "~/.cache"
         };
+        // Key stores are left out by name as well: a launcher should not be the
+        // quickest way to somebody's private keys. Only for new installs; a saved list is kept as is.
+        let mut skip = ["node_modules", "bin/obj", temp, "*.tmp", ".ssh", ".aws", "id_rsa*", "*.pem", "*.pfx", "*.kdbx"].map(String::from).to_vec();
+        let mut roots = vec!["~".to_string()];
+        if cfg!(windows) {
+            // Windows: the whole system drive, so folders outside the profile (C:\Projects)
+            // are found too. Only for new installs: `roots` is always saved, so a saved
+            // list never comes through here.
+            let (root, system) = windows_defaults(&system_drive());
+            roots = vec![root];
+            skip.extend(system);
+        }
         IndexSettings {
-            roots: vec!["~".into()],
-            // Key stores are left out by name as well: a launcher should not be the
-            // quickest way to somebody's private keys. Only for new installs; a saved list is kept as is.
-            skip: ["node_modules", "bin/obj", temp, "*.tmp", ".ssh", ".aws", "id_rsa*", "*.pem", "*.pfx", "*.kdbx"].map(String::from).to_vec(),
+            roots,
+            skip,
             contents: true,
             hidden: false,
             // Off by default: "index only what I picked" must not quietly include D:, network shares and USB sticks.
@@ -106,6 +116,26 @@ impl Default for IndexSettings {
             dir: String::new(),
         }
     }
+}
+
+/// The drive Windows is installed on, as `C:`.
+pub fn system_drive() -> String {
+    let d = std::env::var("SystemDrive").unwrap_or_default().to_ascii_uppercase();
+    let b = d.as_bytes();
+    // Anything other than a letter and a colon would end up in paths: don't trust it.
+    if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        d
+    } else {
+        "C:".into()
+    }
+}
+
+/// The default location on Windows and the system folders left out of it. Windows itself
+/// and installed programs are hundreds of thousands of files nobody searches for (apps are
+/// found through the Start menu), and their help and licence texts would crowd the
+/// document index. Full paths, so a folder named "Windows" elsewhere is still indexed.
+fn windows_defaults(drive: &str) -> (String, [String; 3]) {
+    (format!("{drive}\\"), ["Windows", "Program Files", "Program Files (x86)"].map(|f| format!("{drive}\\{f}")))
 }
 
 fn is_false(b: &bool) -> bool {
@@ -289,7 +319,47 @@ mod tests {
         let s: Settings = toml::from_str("theme = \"light\"\n[index]\nhidden = true\n").unwrap();
         assert_eq!(s.theme, "light");
         assert!(s.index.hidden);
-        assert_eq!(s.index.roots, vec!["~".to_string()]);
+        assert_eq!(s.index.roots, IndexSettings::default().roots);
+    }
+
+    #[test]
+    fn default_location_is_the_system_drive_on_windows_only() {
+        let d = IndexSettings::default();
+        if cfg!(windows) {
+            let drive = system_drive();
+            assert_eq!(d.roots, vec![format!("{drive}\\")]);
+            assert!(d.skip.contains(&format!("{drive}\\Windows")));
+            // The profile's temp folder is still left out, now that it lies inside the root.
+            assert!(d.skip.iter().any(|r| r == "~/AppData/Local/Temp"));
+        } else {
+            assert_eq!(d.roots, vec!["~".to_string()]);
+            assert!(!d.skip.iter().any(|r| r.contains("Windows") || r.contains("Program Files")));
+        }
+        let (root, skip) = windows_defaults("D:");
+        assert_eq!(root, "D:\\");
+        assert_eq!(skip, ["D:\\Windows", "D:\\Program Files", "D:\\Program Files (x86)"]);
+        // As rules they are folders at that exact place, not names.
+        if cfg!(windows) {
+            let r = crate::rules::Rules::new(&skip, false);
+            assert!(r.skip_dir_path("D:\\Windows") && r.skip_dir_path("d:\\program files\\Git"));
+            assert!(!r.skip_dir_path("D:\\Projects\\Windows") && !r.skip_name("Windows", false));
+        }
+    }
+
+    #[test]
+    fn saved_locations_are_never_rewritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("settings.toml");
+        // A file from an older version: the home folder, and the old skip list.
+        std::fs::write(&file, "[index]\nroots = [\"~\"]\nskip = [\"node_modules\"]\n").unwrap();
+        let s = Settings::load(&file);
+        assert_eq!((s.index.roots.clone(), s.index.skip.clone()), (vec!["~".to_string()], vec!["node_modules".to_string()]));
+        s.save(&file).unwrap();
+        let again = Settings::load(&file);
+        assert_eq!((again.index.roots, again.index.skip), (vec!["~".to_string()], vec!["node_modules".to_string()]));
+        // An empty list the user made on purpose stays empty.
+        std::fs::write(&file, "[index]\nroots = []\n").unwrap();
+        assert!(Settings::load(&file).index.roots.is_empty());
     }
 
     #[test]

@@ -80,7 +80,7 @@
     settings: {
       hotkey: ['Ctrl', 'Space'], theme: 'dark', accent: '#f2b35a', density: 'comfortable',
       fuzzy: true, regex: true, recency: true, preview: true, clear_on_close: false, confirm_run: true, check_updates: true, group: 'none', icon: '', brand_name: '', custom_accent: '',
-      index: { roots: ['~', 'D:\\'], skip: ['node_modules', '.git', 'bin/obj', '~/AppData/Local/Temp', '*.tmp'], contents: true, hidden: false, external: true, dir: '' },
+      index: { roots: ['C:\\', 'D:\\'], skip: ['node_modules', 'bin/obj', '~/AppData/Local/Temp', '*.tmp', '.ssh', '.aws', 'id_rsa*', '*.pem', '*.pfx', '*.kdbx', 'C:\\Windows', 'C:\\Program Files', 'C:\\Program Files (x86)'], contents: true, hidden: false, external: true, dir: '' },
     },
     settingsFile: '~\\AppData\\Roaming\\Seek\\settings.toml',
     indexDir: 'C:\\Users\\you\\AppData\\Local\\SeekIndex',

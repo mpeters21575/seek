@@ -6,3 +6,4 @@ Draft notes for the next release. One line per merged change; turned into `vX.Y.
 - **Words as pills.** Each word you type becomes a pill in the search box. Switch it between *Contains* and *Exclude*, or remove it with ×; Backspace takes the last one back to edit. `-backup` leaves out everything with "backup" in its name or folder.
 - **Regular expressions.** `/^IMG_\d+\.jpg$/` matches names by pattern (Settings → Behavior, on by default).
 - Settings: index numbers at a glance, hotkey presets in a grid, and a note that the look preview is only an example.
+- **New installs on Windows search the whole system drive.** The default location is `C:\` instead of your user folder, so folders such as `C:\Projects` are found. `C:\Windows` and both `Program Files` folders are left out (remove them under *Always skip* if you want them). Existing installs keep their locations.

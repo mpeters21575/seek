@@ -38,7 +38,7 @@ mod imp {
     const DRIVE_REMOTE: u32 = 4;
 
     pub fn external_roots() -> Vec<String> {
-        let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()).to_ascii_uppercase();
+        let system = crate::settings::system_drive();
         // SAFETY: no arguments; returns a bitmask of drive letters.
         let mask = unsafe { GetLogicalDrives() };
         let mut out = Vec::new();
