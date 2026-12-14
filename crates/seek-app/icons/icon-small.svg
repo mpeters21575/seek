@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="150 150 724 724">
+<defs>
+<linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#F7C25E"/><stop offset="1" stop-color="#E9A43C"/></linearGradient>
+<linearGradient id="tail" gradientUnits="userSpaceOnUse" x1="720" y1="640" x2="450" y2="700"><stop offset="0" stop-color="#EDAA42"/><stop offset=".55" stop-color="#EDAA42"/><stop offset="1" stop-color="#EDAA42" stop-opacity="1"/></linearGradient>
+<radialGradient id="glass" cx=".4" cy=".35" r=".75"><stop offset="0" stop-color="#3a3024"/><stop offset=".6" stop-color="#5a4a30"/><stop offset="1" stop-color="#8a6c3c"/></radialGradient>
+<radialGradient id="glow" cx=".5" cy=".5" r=".5"><stop offset=".85" stop-color="#E9A43C" stop-opacity=".0"/><stop offset="1" stop-color="#E9A43C" stop-opacity=".0"/></radialGradient>
+</defs>
+<rect x="176.0" y="176.0" width="672" height="672" rx="101.0" fill="#191814" stroke="#D08F38" stroke-width="22"/>
+
+<g transform="translate(512 512) scale(1.2) translate(-505 -505)"><path d="M708 640 C700 700, 610 728, 540 718 C500 712, 470 700, 455 690" fill="none" stroke="url(#tail)" stroke-width="54" stroke-linecap="round"/>
+<circle cx="548" cy="466" r="170" fill="none" stroke="url(#g)" stroke-width="54"/>
+<path d="M452 432 C432 500, 500 525, 590 540 C680 556, 722 590, 708 645" fill="none" stroke="url(#g)" stroke-width="54" stroke-linecap="round"/>
+<line x1="420" y1="594" x2="378" y2="636" stroke="url(#g)" stroke-width="31.900000000000002" stroke-linecap="round"/><line x1="380" y1="634" x2="306" y2="708" stroke="url(#g)" stroke-width="84.1" stroke-linecap="round"/>
+</g></svg>
