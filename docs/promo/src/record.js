@@ -1,6 +1,6 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
-const FPS = 30, DUR = +(process.env.DUR || 63.75), OUT = 'frames';
+const FPS = 30, DUR = +(process.env.DUR || 67.75), OUT = 'frames';
 const ONLY = process.env.ONLY ? process.env.ONLY.split(',').map(Number) : null; // preview: only these times
 fs.rmSync(OUT, { recursive: true, force: true }); fs.mkdirSync(OUT);
 const sfx = [];
@@ -38,11 +38,12 @@ const sfx = [];
     [29.1, 31.4, '*Exclude* what | you skip.'],
     [31.7, 33.8, 'Or write a | *regex.*'],
     [34.1, 38.4, 'Git repos? | *One* *row* *each.*'],
-    [38.8, 41.5, 'Hidden files? | *Marked.*'],
-    [42.0, 45.5, 'A download? | Seek *asks* *first.*'],
-    [46.0, 50.1, 'Every setting | *explains* *itself.*'],
-    [50.8, 54.1, 'Always *up* *to* *date.*'],
-    [54.7, 58.1, 'Make it *yours.*'],
+    [38.8, 42.2, 'PDF or Word? | A *real* *page.*'],
+    [42.8, 45.5, 'Hidden files? | *Marked.*'],
+    [46.0, 49.5, 'A download? | Seek *asks* *first.*'],
+    [50.0, 54.1, 'Every setting | *explains* *itself.*'],
+    [54.8, 58.1, 'Always *up* *to* *date.*'],
+    [58.7, 62.1, 'Make it *yours.*'],
   ]; });
   const key = async (k, t, sound = 'click') => { await p.keyboard.press(k); if (sound) sfx.push([t, sound]); };
   const typeAt = (s, t0, d) => [...s].map((ch, i) => [t0 + i * d, () => key(ch, t0 + i * d)]);
@@ -53,7 +54,7 @@ const sfx = [];
     await fr.main.evaluate(() => { const q = document.getElementById('q'); if (q.value || document.querySelector('.qw')) q.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); };
   const ringOn = (sel) => async () => { const r = await fr.main.evaluate((sel) => { const e = document.querySelector(sel); if (!e) return null; const b = e.getBoundingClientRect(); return [b.left, b.top, b.width, b.height]; }, sel);
     if (r) await p.evaluate((r) => Object.assign(document.getElementById('ring').style, { left: r[0] - 8 + 'px', top: r[1] - 8 + 'px', width: r[2] + 16 + 'px', height: r[3] + 16 + 'px' }), r); };
-  const S = 9.1; // every scene after the Git one moved this much later
+  const S = 13.1; // every scene after the document one moved this much later
   const emit = (ev, payload) => () => fr.main.evaluate(([ev, payload]) => window.__stageEmit(ev, payload), [ev, payload]);
   const actions = [
     [8.3, refocus],
@@ -91,6 +92,10 @@ const sfx = [];
     [36.05, () => key('ArrowUp', 36.05, null)],
     [36.1, () => key('Space', 36.1, 'space')],
     [38.3, () => key('Escape', 38.3, null)],
+    // Documents preview as a page.
+    [38.6, clear],
+    ...typeAt('guide', 38.7, .08),
+    [39.5, ringOn('.badge.paper')],
     [29.6 + S, clear],
     ...typeAt('invoic', 29.7 + S, .07),
     [30.5 + S, ringOn('.hid:has(svg)')],
