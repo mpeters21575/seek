@@ -69,6 +69,10 @@
     return { ...head, commits: s.recent.map((e) => ({ ...e, refs: [], lane: 0, top: false, joins: [], outs: [], pass: [] })), total: null, graph: false, note: 'Git is not installed: showing recent activity instead of the commit graph' };
   }
 
+  // Stands in for the page thumbnail Windows gives for a PDF.
+  const pageSvg = (title) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 210 297"><rect width="210" height="297" fill="#fff"/><rect x="20" y="22" width="44" height="14" rx="2" fill="#f2b35a"/><text x="20" y="62" font-family="Georgia,serif" font-size="13" fill="#222">${title}</text>${[...Array(16)].map((_, i) => `<rect x="20" y="${78 + i * 12}" width="${i % 5 === 4 ? 90 : 170 - (i * 13) % 30}" height="3" fill="#c9c5bb"/>`).join('')}<rect x="20" y="276" width="60" height="3" fill="#e3dfd6"/></svg>`);
+  const pageImages = { 'Invisible files guide.pdf': pageSvg('Invisible files guide') };
+
   const previews = {
     'Invoice-2026-11.pdf': { type: 'text', text: 'INVOICE  2026-11\n\nBill to: Acme B.V.\nKeizersgracht 12, Amsterdam\n\nDescription                Qty     Amount\nSpeaker crossover design     1   € 1.250,00\nMeasurement session          2     € 480,00\n\nSubtotal                         € 1.730,00\nVAT 21%                            € 363,30\nTotal                            € 2.093,30\n\nPayment within 14 days.' },
     'invite-list.md': { type: 'text', text: '# Party invite list\n\n- [x] Anna\n- [x] Bram\n- [ ] Chris\n- [ ] Dewi\n\nBring: snacks, speakers, cables' },
@@ -140,6 +144,8 @@
           kind_label: { file: 'Document', folder: 'Folder', app: 'Application' }[it.kind],
           size: it.size, modified: it.mod,
           preview: state.settings.preview && previews[it.name] ? previews[it.name] : { type: 'none' },
+          // Document pages are drawn as paper: text here, a real page image where Windows has one.
+          ...(state.settings.preview && /\.(pdf|docx)$/i.test(it.name) && (previews[it.name] || pageImages[it.name]) ? { paper: true, ...(pageImages[it.name] ? { preview: { type: 'image', src: pageImages[it.name] } } : {}) } : {}),
           ...(it.git ? { badge: 'GIT', kind_label: 'Git repository', git: gitSummary(it) } : {}),
         };
       }
