@@ -92,7 +92,7 @@
     status: { indexed: 412803, scanning: false, scanned: 0, watching: true, content_docs: 18244, content_building: false, apps: 143, last_scan_ms: 6120, memory_mb: 46.2, roots: ['~', 'D:\\', 'L:\\', 'Z:\\'], drives: ['L:\\', 'Z:\\'] },
     platform: 'windows',
     autostart: true,
-    version: '0.7.0',
+    version: '0.8.0',
     // Preview-only: ?policy=1 shows the Settings window on a PC with a policy.toml.
     locked: new URLSearchParams(location.search).get('policy') ? ['confirm_run', 'external'] : [],
     lockedSkip: new URLSearchParams(location.search).get('policy') ? ['*.tmp'] : [],
@@ -203,7 +203,7 @@
       case 'open_index_folder': return null;
       case 'rescan': return null;
       // Preview-only: ?update=1 shows the new-version notice.
-      case 'update_info': return new URLSearchParams(location.search).get('update') ? { version: '0.7.0', url: '#', canInstall: true } : null;
+      case 'update_info': return new URLSearchParams(location.search).get('update') ? { version: '0.8.0', url: '#', canInstall: true } : null;
       case 'install_update': {
         for (let p = 0; p <= 100; p += 20) {
           await new Promise((r) => setTimeout(r, 250));
@@ -217,7 +217,7 @@
         return {
           version: state.version, disabled: !!qs.get('disabled'), checking: false, installing: false,
           checkedSecsAgo: qs.get('fresh') ? null : 1260,
-          available: qs.get('update') ? { version: '0.7.0', url: '#', canInstall: true } : null,
+          available: qs.get('update') ? { version: '0.8.0', url: '#', canInstall: true } : null,
           error: qs.get('offline') ? 'could not reach GitHub: Connection refused' : null,
         };
       }
