@@ -1,7 +1,12 @@
 # Code signing (Authenticode)
 
-Releases are signed by [SignPath Foundation](https://signpath.org), free for open-source
-projects. The policy is in the README under *Code signing policy*. The release workflow
+> **Status (Dec 2026):** the SignPath Foundation application was turned down for now (not enough
+> public visibility yet). Releases are built unsigned until `SIGNPATH_API_TOKEN` is set, through a
+> later Foundation approval or a paid SignPath subscription.
+
+Releases can be signed by [SignPath Foundation](https://signpath.org), free for open-source
+projects. The Foundation wants a *Code signing policy* section in the README (taken out while
+releases are unsigned; see git history). The release workflow
 signs only when the `SIGNPATH_API_TOKEN` secret is set; without it releases are unsigned.
 
 ## One-time setup
