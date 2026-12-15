@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
-# Rebuilds docs/promo/seek-promo.mp4. Needs node + playwright (Chromium), python3 with
+# Rebuilds docs/promo/seek-promo.mp4. Needs node + npm + playwright (Chromium), python3 with
 # numpy, soundfile and kokoro-onnx, ffmpeg, and the Kokoro model files in ./kokoro.
+# Scene times live in timeline.json; the picture, the voice and the music all read them.
 set -euo pipefail
 cd "$(dirname "$0")"
-ln -sfn ../../../crates/seek-app/ui ui            # the real launcher, with its browser mock
+ln -sfn "${UI:-../../../crates/seek-app/ui}" ui   # the real launcher, with its browser mock
+THREE=0.170.0                                    # three.js draws the 3D world; fetched once, not committed
+if [ ! -f vendor/three.module.min.js ]; then
+  mkdir -p vendor && npm pack --silent three@$THREE --pack-destination vendor >/dev/null
+  tar -xzf vendor/three-$THREE.tgz -C vendor --strip-components=1 package/build/three.module.min.js package/examples/jsm/renderers/CSS3DRenderer.js package/examples/jsm/environments/RoomEnvironment.js
+  mv vendor/build/three.module.min.js vendor/examples/jsm/renderers/CSS3DRenderer.js vendor/examples/jsm/environments/RoomEnvironment.js vendor/
+  rm -rf vendor/build vendor/examples vendor/three-$THREE.tgz
+fi
 python3 -m http.server 5393 --bind 127.0.0.1 >/dev/null 2>&1 & SRV=$!
 trap 'kill $SRV; rm -f ui' EXIT
 sleep 1
 node record.js                                   # frames/*.jpg and sfx.json
-python3 synth.py 67.75                            # music.wav and fx.wav
-python3 voice.py                                 # v0..v9.wav and voice.json
+python3 synth.py                                 # music.wav and fx.wav
+python3 voice.py                                 # v0..v18.wav and voice.json
 ins=""; f=""; mix=""
 n=$(python3 -c "import json;print(len(json.load(open('voice.json'))))")
 for i in $(seq 0 $((n - 1))); do
