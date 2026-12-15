@@ -157,6 +157,7 @@
   function wordKind(w) {
     if (settings && settings.regex && w.length > 2 && w.startsWith('/') && w.endsWith('/')) return 'Regex';
     if (w.length > 1 && w.startsWith('-')) return 'Exclude';
+    if (/[*?]/.test(w)) return 'Wildcard';
     if (/^\.[a-z0-9]{1,10}$/i.test(w)) return 'Type';
     if (/[\\/]/.test(w)) return 'Folder';
     return 'Contains';
@@ -168,10 +169,12 @@
     p.className = 'qw';
     const label = document.createElement('span');
     label.className = 'qw-kind';
-    if (kind === 'Contains' || kind === 'Exclude') {
+    if (kind === 'Contains' || kind === 'Exclude' || kind === 'Wildcard') {
       const pick = document.createElement('select');
       pick.setAttribute('aria-label', 'Find or leave out "' + text + '"');
-      for (const k of ['Contains', 'Exclude']) pick.add(new Option(k, k, false, k === kind));
+      // The engine reads `-a+b*` as one pattern, so a word with `+` can't be turned into Exclude.
+      const kinds = !/[*?]/.test(text) ? ['Contains', 'Exclude'] : text.includes('+') && kind !== 'Exclude' ? ['Wildcard'] : ['Wildcard', 'Exclude'];
+      for (const k of kinds) pick.add(new Option(k, k, false, k === kind));
       pick.addEventListener('change', () => {
         words[i] = pick.value === 'Exclude' ? '-' + text : text;
         setWords();

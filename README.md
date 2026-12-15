@@ -44,7 +44,8 @@ and pictures, without Office installed.
 Files with the same name and size fold into one row with a **3 copies** badge and every
 location listed. Every word you type becomes a pill: `finance inv` searches the folder path
 too, `.pdf` keeps only PDFs, `-backup` leaves out anything with "backup" in its name or
-folder, `docs/rep` searches inside matching folders, and `/^IMG_\d+\.jpg$/` is a regular
+folder, `docs/rep` searches inside matching folders, `cert*.pfx` is a wildcard (`*` any
+text, `?` one character), `scan+inv*.pdf` needs both parts in the name, and `/^IMG_\d+\.jpg$/` is a regular
 expression. Each Git repository is one result, with its branch, remote and commit graph. A file watcher applies changes in about
 250 ms, and the header says when the index is being built or brought up to date. Drag the
 window's edge to make it as large as you like. Dark, light or follow-system theme, any accent
