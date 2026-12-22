@@ -1,253 +1,90 @@
 <!doctype html>
 <html><head><meta charset="utf-8">
 <link rel="stylesheet" href="ui/fonts.css">
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
 <style>
   html,body{user-select:none;margin:0;width:1080px;height:1920px;overflow:hidden;background:#0c0b0a;font-family:Inter,sans-serif;color:#f5f1e8}
-  .abs{position:absolute}
-  #bg{position:absolute;inset:0;overflow:hidden}
-  .orb{position:absolute;width:1300px;height:1300px;border-radius:50%;filter:blur(40px);opacity:.55;will-change:transform}
-  #orbA{background:radial-gradient(closest-side,rgba(242,179,90,.55),rgba(242,179,90,0))}
-  #orbB{background:radial-gradient(closest-side,rgba(110,150,255,.40),rgba(110,150,255,0))}
-  #floorWrap{position:absolute;left:-600px;right:-600px;bottom:-200px;height:1100px;perspective:700px;perspective-origin:50% 0%}
-  #floor{position:absolute;inset:0;transform:rotateX(68deg);transform-origin:50% 0%;
-    background-image:linear-gradient(rgba(242,179,90,.22) 2px,transparent 2px),linear-gradient(90deg,rgba(242,179,90,.22) 2px,transparent 2px);
-    background-size:90px 90px;-webkit-mask-image:linear-gradient(to bottom,transparent,black 35%,black 70%,transparent)}
-  .pt{position:absolute;width:6px;height:6px;border-radius:50%;background:#f2c27a;box-shadow:0 0 12px #f2b35a}
-  #vignette{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 45%,transparent 45%,rgba(0,0,0,.65))}
+  #bg,#gl,#css,#glf,#hud{position:absolute;inset:0;overflow:hidden}
+  #hud{pointer-events:none}
+  .orb{position:absolute;width:1300px;height:1300px;border-radius:50%;filter:blur(40px);opacity:.5}
+  #orbA{background:radial-gradient(closest-side,rgba(242,179,90,.5),rgba(242,179,90,0))}
+  #orbB{background:radial-gradient(closest-side,rgba(110,150,255,.36),rgba(110,150,255,0))}
+  #vignette{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 45%,transparent 45%,rgba(0,0,0,.6))}
+  /* keeps the caption and the chip readable when the camera is close to the launcher */
+  #shade{position:absolute;inset:0;background:linear-gradient(to bottom,rgba(12,11,10,.94) 0,rgba(12,11,10,.8) 330px,transparent 520px,transparent 1380px,rgba(12,11,10,.85) 1640px,rgba(12,11,10,.94) 100%)}
+
+  .card{width:900px;height:740px}
+  .card iframe{width:100%;height:100%;border:0;display:block;background:transparent}
+  #set iframe{width:100%;height:100%;border:0;display:block}
+  #set{width:1280px;height:1052px;overflow:hidden;border-radius:18px;box-shadow:0 40px 120px rgba(0,0,0,.6)}
+  #ring{position:absolute;border:4px solid var(--acc,#f2b35a);border-radius:14px;box-shadow:0 0 30px var(--acc,#f2b35a);opacity:0}
+
+  #bar{position:absolute;left:60px;right:60px;top:64px;display:flex;gap:8px}
+  #bar i{flex:1;height:6px;border-radius:3px;background:rgba(245,241,232,.16);overflow:hidden;position:relative}
+  #bar i b{position:absolute;inset:0;background:var(--acc,#f2b35a);transform-origin:0 50%}
 
   #cap{position:absolute;top:150px;left:60px;right:60px;text-align:center;perspective:900px}
   #cap .w{display:inline-block;margin:0 .14em;font-family:'Space Grotesk',Inter,sans-serif;font-weight:700;font-size:84px;letter-spacing:-2px;line-height:1.08;transform-origin:50% 100%}
   #cap .a{color:var(--acc,#f2b35a)}
-  #cap .s{display:block;height:0}
 
-  #world{position:absolute;inset:0;perspective:1800px;perspective-origin:50% 48%}
-  .card{position:absolute;left:540px;top:1130px;width:900px;height:740px;margin:-370px 0 0 -450px;transform-style:preserve-3d;will-change:transform}
-  .card iframe{width:900px;height:740px;border:0;display:block;background:transparent}
-  #set{overflow:hidden;border-radius:18px;box-shadow:0 40px 120px rgba(0,0,0,.6)}
-  #set iframe{width:1280px;height:1052px;transform:scale(.703);transform-origin:0 0}
-  .card .shine{position:absolute;inset:40px 19px 0;border-radius:16px;pointer-events:none;background:linear-gradient(105deg,transparent 30%,rgba(255,255,255,.10) 45%,transparent 60%);background-size:300% 100%}
-  #ring{position:absolute;border:4px solid var(--acc,#f2b35a);border-radius:14px;box-shadow:0 0 30px var(--acc,#f2b35a);opacity:0}
-
-  #probe{position:absolute;left:90px;right:90px;top:900px;height:250px;border-radius:26px;background:#202024;border:2px solid #34343a;box-shadow:0 40px 100px rgba(0,0,0,.6);transform-style:preserve-3d}
-  #probe .q{position:absolute;left:50px;top:52px;font-size:50px;color:#e6e6ea}
-  #probe .st{position:absolute;left:50px;top:140px;font-size:34px;color:#8d8d96}
-  #probe .bar{position:absolute;left:50px;right:50px;bottom:36px;height:8px;border-radius:4px;background:#2d2d33;overflow:hidden}
-  #probe .bar i{position:absolute;left:0;top:0;bottom:0;background:#6a6a75;border-radius:4px}
-  #probe .spin{position:absolute;right:56px;top:56px;width:52px;height:52px;border-radius:50%;border:6px solid #3a3a42;border-top-color:#9a9aa5}
-
-  .tile{width:220px;height:220px;border-radius:54px;display:flex;align-items:center;justify-content:center;font-family:'Space Grotesk';font-weight:700;font-size:124px;color:#f2b35a;
-    background:linear-gradient(145deg,#3a3122,#1f1b14);border:4px solid #6a5230;box-shadow:0 30px 80px rgba(242,179,90,.25),inset 0 2px 0 rgba(255,255,255,.12);position:relative;overflow:hidden}
-  .tile::after{content:"";position:absolute;inset:-50%;background:linear-gradient(115deg,transparent 40%,rgba(255,255,255,.35) 50%,transparent 60%);transform:translateX(var(--sweep,-120%))}
-  #logo{position:absolute;left:0;right:0;top:700px;display:flex;flex-direction:column;align-items:center;transform-style:preserve-3d}
-  #logo .title{font-family:'Space Grotesk';font-weight:700;font-size:200px;letter-spacing:-6px;margin-top:40px}
-  #logo .title span{display:inline-block}
-
-  #keys{position:absolute;left:0;right:0;top:1500px;display:flex;justify-content:center;align-items:center;gap:34px;font-family:'Space Grotesk';font-size:80px;font-weight:700;color:#8a8478}
+  #title{position:absolute;left:0;right:0;top:1150px;text-align:center;font-family:'Space Grotesk';font-weight:700;font-size:200px;letter-spacing:-6px;perspective:900px}
+  #title span{display:inline-block}
+  #keys{position:absolute;left:0;right:0;top:1380px;display:flex;justify-content:center;align-items:center;gap:34px;font-family:'Space Grotesk';font-size:80px;font-weight:700;color:#8a8478}
   .key{font-family:'JetBrains Mono',monospace;font-size:64px;font-weight:700;color:#f5f1e8;padding:18px 44px 22px;border-radius:22px;background:linear-gradient(#2e2b25,#22201b);border:3px solid #4a453b;
     box-shadow:0 var(--d,14px) 0 #15130f,0 calc(var(--d,14px) + 20px) 40px rgba(0,0,0,.6);transform:translateY(calc(14px - var(--d,14px)))}
 
-  .chip{position:absolute;left:540px;padding:22px 38px;border-radius:999px;font-size:44px;font-weight:600;white-space:nowrap;color:#1b1710;background:var(--acc,#f2b35a);
-    box-shadow:0 20px 60px rgba(0,0,0,.5),0 0 40px color-mix(in srgb,var(--acc,#f2b35a) 50%,transparent);transform-origin:50% 50%}
+  .chip{position:absolute;left:540px;top:1740px;padding:22px 38px;border-radius:999px;font-size:44px;font-weight:600;white-space:nowrap;color:#1b1710;background:var(--acc,#f2b35a);
+    box-shadow:0 20px 60px rgba(0,0,0,.5),0 0 40px color-mix(in srgb,var(--acc,#f2b35a) 50%,transparent)}
   .chip b{font-weight:800}
+  #chips{position:absolute;inset:0;perspective:1200px}
 
-  #end{position:absolute;left:0;right:0;top:560px;display:flex;flex-direction:column;align-items:center;text-align:center;transform-style:preserve-3d}
-  #end .title{font-family:'Space Grotesk';font-weight:700;font-size:190px;letter-spacing:-6px;margin-top:40px;line-height:1}
+  #end{position:absolute;left:0;right:0;top:1010px;display:flex;flex-direction:column;align-items:center;text-align:center;perspective:900px}
+  #end .title{font-family:'Space Grotesk';font-weight:700;font-size:190px;letter-spacing:-6px;line-height:1}
   #end .sub{font-size:52px;color:#ddd6c8;margin-top:26px;font-weight:500;line-height:1.3}
-  #end .tags{margin-top:70px;display:flex;flex-wrap:wrap;gap:20px;justify-content:center;max-width:900px}
+  #end .tags{margin-top:60px;display:flex;flex-wrap:wrap;gap:20px;justify-content:center;max-width:900px}
   #end .tag{font-size:40px;padding:16px 34px;border-radius:999px;border:2px solid #4a453b;background:rgba(40,36,30,.7);color:#f0eadd}
-  #end .url{margin-top:80px;font-family:'JetBrains Mono',monospace;font-size:44px;color:#f2b35a}
-  .burst{position:absolute;width:10px;height:10px;border-radius:50%;left:540px;top:780px}
+  #end .url{margin-top:70px;font-family:'JetBrains Mono',monospace;font-size:44px;color:#f2b35a}
 </style></head><body>
-<div id="bg">
-  <div class="orb" id="orbA"></div><div class="orb" id="orbB"></div>
-  <div id="floorWrap"><div id="floor"></div></div>
-  <div id="pts"></div>
-  <div id="vignette"></div>
-</div>
-<div id="world">
-  <div id="probe"><div class="q">invoice</div><div class="st">Searching…</div><div class="spin"></div><div class="bar"><i></i></div></div>
-  <div id="logo"><div class="tile">S</div><div class="title"><span>S</span><span>e</span><span>e</span><span>k</span></div></div>
-  <div class="card" id="side1"><iframe src="ui/index.html"></iframe></div>
-  <div class="card" id="side2"><iframe src="ui/index.html"></iframe></div>
-  <div class="card" id="set"><iframe src="ui/settings.html?policy=1"></iframe></div>
-  <div class="card" id="main"><iframe src="ui/index.html"></iframe><div class="shine"></div><div id="ring"></div></div>
+<div id="bg"><div class="orb" id="orbA"></div><div class="orb" id="orbB"></div></div>
+<canvas id="gl" width="1080" height="1920"></canvas>
+<div id="vignette"></div>
+<div id="css"></div>
+<div id="shade"></div>
+<canvas id="glf" width="1080" height="1920"></canvas>
+<div id="hud">
+  <div id="bar"></div>
+  <div id="cap"></div>
+  <div id="title"><span>S</span><span>e</span><span>e</span><span>k</span></div>
   <div id="keys"><span class="key" id="k1">Ctrl</span><span>+</span><span class="key" id="k2">Space</span></div>
-  <div class="chip" id="chip1">⚡ <b>~2 ms</b> per keystroke</div>
-  <div class="chip" id="chip2">3 copies → <b>1 row</b></div>
-  <div class="chip" id="chip3">No Office needed</div>
-  <div class="chip" id="chip4">Dark · Light · Follows Windows</div>
-  <div class="chip" id="chip5">Even <b>.doc · .xls · .ppt</b></div>
-  <div class="chip" id="chip6">One click · <b>no installer</b></div>
-  <div class="chip" id="chip7">Dashed icon · <b>Hidden</b> label</div>
-  <div class="chip" id="chip8">Cancel has the focus</div>
-  <div class="chip" id="chip9"><b>Tab</b> · All · Files · Folders · Apps</div>
-  <div class="chip" id="chip10"><b>Exclude</b> · <b>.pdf</b> · one click each</div>
-  <div class="chip" id="chip13"><b>/^inv.*pdf$/</b> on every name</div>
-  <div class="chip" id="chip14">Branch · remote · <b>commit graph</b></div>
-  <div class="chip" id="chip15">PDF · Word · RTF as a <b>page</b></div>
-  <div class="chip" id="chip11">Passwords &amp; keys: <b>never read</b></div>
-  <div class="chip" id="chip12">Locked by <b>IT</b> with one file</div>
+  <div id="chips">
+    <div class="chip" id="c-type">⚡ <b>~2 ms</b> per keystroke</div>
+    <div class="chip" id="c-dups">3 copies → <b>1 row</b></div>
+    <div class="chip" id="c-ql">No Office needed</div>
+    <div class="chip" id="c-old">Even <b>.doc · .xls · .ppt</b></div>
+    <div class="chip" id="c-scopes">All · Files · Folders · Apps</div>
+    <div class="chip" id="c-pills"><b>Exclude</b> · <b>.pdf</b> · one click each</div>
+    <div class="chip" id="c-regex"><b>/^inv.*pdf$/</b> on every name</div>
+    <div class="chip" id="c-wild"><b>inv*.pdf</b> · <b>-*.bak</b> · <b>?</b></div>
+    <div class="chip" id="c-git">Branch · remote · <b>commit graph</b></div>
+    <div class="chip" id="c-page">PDF · Word · RTF as a <b>page</b></div>
+    <div class="chip" id="c-hidden">Dashed icon · <b>Hidden</b> label</div>
+    <div class="chip" id="c-run">Cancel has the focus</div>
+    <div class="chip" id="c-keys">Passwords &amp; keys: <b>never read</b></div>
+    <div class="chip" id="c-it">Locked by <b>IT</b> with one file</div>
+    <div class="chip" id="c-update">One click · <b>no installer</b></div>
+    <div class="chip" id="c-themes">Dark · Light · Follows Windows</div>
+  </div>
   <div id="end">
-    <div class="tile">S</div>
     <div class="title">Seek</div>
     <div class="sub">The missing search engine<br>for Windows</div>
     <div class="tags"><span class="tag">Free</span><span class="tag">Open source</span><span class="tag">Nothing leaves your PC</span></div>
     <div class="url">github.com/mpeters21575/seek</div>
   </div>
-  <div id="bursts"></div>
 </div>
-<div id="cap"></div>
-<script>
-const $ = (id) => document.getElementById(id);
-const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
-const lin = (t, a, b) => clamp((t - a) / (b - a));
-const out3 = (x) => 1 - Math.pow(1 - x, 3);
-const inOut = (x) => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
-const back = (x) => { const c = 1.7; return 1 + (c + 1) * Math.pow(x - 1, 3) + c * Math.pow(x - 1, 2); };
-const mix = (a, b, p) => a + (b - a) * p;
-// deterministic pseudo-random
-let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-
-// particles
-const PTS = []; for (let i = 0; i < 60; i++) { const d = document.createElement('div'); d.className = 'pt'; $('pts').appendChild(d); PTS.push({ d, x: rnd() * 1080, y: rnd() * 1920, z: .3 + rnd() * .9, ph: rnd() * 6.28 }); }
-const BUR = []; for (let i = 0; i < 46; i++) { const d = document.createElement('div'); d.className = 'burst'; d.style.background = ['#f2b35a', '#8fc3ff', '#7fd6a8', '#f29bb3', '#fff'][i % 5]; $('bursts').appendChild(d); BUR.push({ d, a: rnd() * 6.283, v: 380 + rnd() * 520, s: .6 + rnd() * 1.2 }); }
-
-window.TL = { caps: [] };
-// caption: [t0, t1, "words with *accent* and | for line break"]
-function renderCaps(t) {
-  const c = TL.caps.find(([a, b]) => t >= a - .01 && t < b + .4);
-  const el = $('cap');
-  if (!c) { el.innerHTML = ''; el.dataset.k = ''; return; }
-  if (el.dataset.k !== c[2]) {
-    el.dataset.k = c[2];
-    el.innerHTML = c[2].split(' ').map((w) => w === '|' ? '<span class="s"></span><br>' : `<span class="w${w.startsWith('*') ? ' a' : ''}">${w.replace(/\*/g, '')}</span>`).join(' ');
-  }
-  const words = [...el.querySelectorAll('.w')];
-  const outP = lin(t, c[1], c[1] + .35);
-  words.forEach((w, i) => {
-    const p = back(lin(t, c[0] + i * .07, c[0] + i * .07 + .45));
-    const q = out3(lin(t, c[0] + i * .07, c[0] + i * .07 + .3));
-    w.style.opacity = q * (1 - outP);
-    w.style.transform = `translateY(${(1 - p) * 60 - outP * 30}px) rotateX(${(1 - p) * 70}deg) scale(${mix(.9, 1, p)})`;
-    w.style.filter = `blur(${(1 - q) * 8 + outP * 6}px)`;
-  });
-}
-
-function card(el, o) {
-  el.style.opacity = o.op;
-  el.style.transform = `translate3d(${o.x || 0}px,${o.y || 0}px,${o.z || 0}px) rotateX(${o.rx || 0}deg) rotateY(${o.ry || 0}deg) rotateZ(${o.rz || 0}deg) scale(${o.s || 1.13})`;
-}
-
-window.HZX = 600; window.HZY = 520; window.HZS = 1.2;
-// The 0.7.0 and 0.8.0 scenes play in a gap at CUT; every older scene runs on the warped clock t.
-const CUT = 24.85, GAP = 29.85;
-window.render = (rt) => {
-  const t = rt < CUT ? rt : rt < CUT + GAP ? CUT : rt - GAP;
-  const nz = inOut(lin(rt, CUT, CUT + .6)) * (1 - inOut(lin(rt, CUT + GAP - .6, CUT + GAP)));
-  // background
-  $('orbA').style.transform = `translate(${-300 + Math.sin(rt * .35) * 220}px,${-200 + Math.cos(rt * .27) * 260}px)`;
-  $('orbB').style.transform = `translate(${200 + Math.cos(rt * .3) * 240}px,${900 + Math.sin(rt * .22) * 280}px)`;
-  $('floor').style.backgroundPosition = `0 ${(rt * 70) % 90}px`;
-  const endP = lin(t, 33.0, 33.8);
-  PTS.forEach((p) => {
-    const y = ((p.y - rt * 40 * p.z) % 1920 + 1920) % 1920;
-    p.d.style.transform = `translate(${p.x + Math.sin(rt * .8 + p.ph) * 20}px,${y}px) scale(${p.z})`;
-    p.d.style.opacity = .25 + .5 * p.z;
-  });
-  renderCaps(rt);
-
-  // A: the slow search box
-  { const a = out3(lin(t, .1, .7)), f = inOut(lin(t, 2.8, 3.5)); const el = $('probe');
-    el.style.opacity = a * (1 - f); el.style.display = t > 3.6 ? 'none' : '';
-    el.style.transform = `translateY(${(1 - a) * 80 + f * 300}px) rotateX(${f * 75}deg) translateZ(${-f * 500}px)`;
-    el.querySelector('.spin').style.transform = `rotate(${t * 300}deg)`;
-    el.querySelector('.bar i').style.width = `${8 + 22 * (1 - Math.exp(-t / 1.2))}%`;
-    el.querySelector('.st').textContent = 'Searching' + '.'.repeat(1 + Math.floor(t * 2.5) % 3); }
-
-  // B: logo reveal, C: it moves up and away
-  { const el = $('logo'); const p = lin(t, 3.4, 4.3), q = inOut(lin(t, 5.0, 5.8)), gone = lin(t, 6.6, 7.1);
-    el.style.display = t < 3.35 || t > 7.2 ? 'none' : '';
-    el.style.opacity = 1 - gone;
-    el.style.transform = `translateY(${-q * 430}px) scale(${1 - q * .45}) translateZ(${-gone * 400}px)`;
-    const tile = el.querySelector('.tile');
-    tile.style.transform = `rotateY(${(1 - back(p)) * 110}deg) scale(${mix(.4, 1, out3(p))})`;
-    tile.style.setProperty('--sweep', `${mix(-120, 120, lin(t, 4.0, 4.8))}%`);
-    tile.style.opacity = out3(p);
-    [...el.querySelectorAll('.title span')].forEach((s, i) => { const r = back(lin(t, 3.8 + i * .08, 4.35 + i * .08));
-      s.style.transform = `translateY(${(1 - r) * 120}px) rotateX(${(1 - r) * 80}deg)`; s.style.opacity = out3(lin(t, 3.8 + i * .08, 4.2 + i * .08)); }); }
-
-  // C: hotkey
-  { const el = $('keys'); const p = back(lin(t, 5.3, 5.8)), g = lin(t, 6.9, 7.3);
-    el.style.display = t < 5.25 || t > 7.35 ? 'none' : '';
-    el.style.opacity = out3(lin(t, 5.3, 5.6)) * (1 - g);
-    el.style.transform = `translateY(${(1 - p) * 100 + g * 120}px) scale(${mix(.7, 1, p) - g * .2})`;
-    const press = (t0) => (t >= t0 && t < 6.55) ? 3 : 14;
-    $('k1').style.setProperty('--d', press(6.0) + 'px'); $('k2').style.setProperty('--d', press(6.15) + 'px'); }
-
-  // main launcher
-  { const fly = out3(lin(t, 6.9, 7.9)), zoom = inOut(lin(t, 12.6, 13.4)) * (1 - inOut(lin(t, 16.2, 16.9))),
-        pop = back(lin(t, 18.0, 18.5)) * (1 - inOut(lin(t, 24.6, 25.0))), exit = inOut(lin(t, 32.8, 33.5)),
-        hz = inOut(lin(t, 24.9, 25.6)) * (1 - inOut(lin(t, 28.5, 29.2)));
-    const sway = Math.sin(rt * .55) * 7;
-    const dz = inOut(lin(rt, 39.3, 39.9)) * (1 - inOut(lin(rt, 41.9, 42.5))); // zoom on the page preview
-    const sOn = inOut(lin(rt, 49.8, 50.4)) * (1 - inOut(lin(rt, 54.1, 54.7))); const fanS = inOut(lin(t, 29.2, 30.0)) * (1 - exit);
-    card($('main'), {
-      op: fly * (1 - exit) * (1 - sOn), x: -zoom * 70 - hz * HZX - dz * 330, y: Math.sin(rt * 1.1) * 8 + nz * 70 + zoom * 170 + hz * HZY + dz * 90 - exit * 300 + (1 - fly) * 200,
-      z: -1500 * (1 - fly) + pop * 90 - exit * 1400 - sOn * 700,
-      rx: 48 * (1 - fly) + 7 * (1 - zoom) * (1 - hz) - exit * 30, ry: (sway - 6) * (1 - zoom) * (1 - hz) * (1 - dz) * (1 - lin(t, 29.2, 29.8)) + (1 - fly) * -25,
-      s: 1.18 + nz * .03 + zoom * .2 + hz * HZS + dz * .6 + pop * .04 - fanS * .3,
-    });
-    card($('set'), { op: sOn, x: mix(330, -330, inOut(lin(rt, 50.3, 54.0))), y: 60, z: -700 * (1 - sOn), rx: 3, ry: (1 - sOn) * -30 + Math.sin(rt * .55) * 3, s: 1.75 });
-    $('set').style.display = sOn > 0 ? '' : 'none';
-    $('main').querySelector('.shine').style.backgroundPosition = `${mix(120, -120, lin(t, 7.6, 8.6))}% 0`;
-    const fan = out3(lin(t, 29.3, 30.2)) * (1 - exit);
-    card($('side1'), { op: fan, x: -250 * fan, y: -400 * fan + Math.sin(t * 1.1 + 1) * 8, z: -260 * fan - exit * 1200, ry: 24 * fan, rx: 6, s: .82 });
-    card($('side2'), { op: fan, x: 250 * fan, y: 400 * fan + Math.sin(t * 1.1 + 2) * 8, z: -260 * fan - exit * 1200, ry: -24 * fan, rx: 6, s: .82 });
-    $('side1').style.display = $('side2').style.display = (t < 29.2 || t > 33.6) ? 'none' : '';
-    const rp = lin(t, 13.3, 13.7) * (1 - lin(t, 15.9, 16.2)) + lin(rt, 25.5, 25.7) * (1 - lin(rt, 27.2, 27.4)) + lin(rt, 29.0, 29.2) * (1 - lin(rt, 30.3, 30.5)) + lin(rt, 39.5, 39.9) * (1 - lin(rt, 42.0, 42.3)) + lin(rt, 43.7, 44.1) * (1 - lin(rt, 45.4, 45.7));
-    $('ring').style.opacity = rp * (.75 + .25 * Math.sin(rt * 9));
-    $('ring').style.transform = `scale(${1.04 + .04 * Math.sin(rt * 9)})`;
-  }
-
-  // chips
-  window.__t = t;
-  const chip = (id, t0, t1, y, t = window.__t) => { const el = $(id), p = back(lin(t, t0, t0 + .5)), g = inOut(lin(t, t1, t1 + .35));
-    el.style.display = t < t0 || t > t1 + .4 ? 'none' : '';
-    el.style.opacity = out3(lin(t, t0, t0 + .25)) * (1 - g);
-    el.style.top = y + 'px';
-    el.style.transform = `translateX(-50%) translateY(${Math.sin(t * 2) * 6 + g * -40}px) translateZ(${120 * (1 - g)}px) rotateX(${(1 - p) * 90}deg) scale(${mix(.5, 1, p)})`; };
-  chip('chip1', 9.6, 12.3, 1580);
-  chip('chip2', 13.6, 16.1, 1640);
-  chip('chip3', 18.7, 20.5, 1600);
-  chip('chip4', 30.2, 32.7, 1760);
-  chip('chip5', 22.2, 24.5, 1600);
-  chip('chip6', 26.9, 28.6, 1640);
-  chip('chip9', 25.6, 27.3, 1640, rt);
-  chip('chip10', 29.6, 31.4, 1640, rt);
-  chip('chip13', 32.3, 33.8, 1640, rt);
-  chip('chip14', 34.6, 38.4, 1680, rt);
-  chip('chip15', 39.4, 42.2, 1640, rt);
-  chip('chip7', 43.7, 45.5, 1640, rt);
-  chip('chip8', 47.5, 48.6, 1640, rt);
-  chip('chip11', 48.7, 49.6, 1640, rt);
-  chip('chip12', 52.5, 54.2, 1780, rt);
-
-  // end card
-  { const el = $('end'), p = lin(t, 33.1, 33.9);
-    el.style.display = t < 33.0 ? 'none' : '';
-    const tile = el.querySelector('.tile');
-    tile.style.transform = `rotateY(${(1 - back(p)) * -140}deg) scale(${mix(.3, 1, out3(p))})`; tile.style.opacity = out3(p);
-    tile.style.setProperty('--sweep', `${mix(-120, 120, lin(t, 33.8, 34.6))}%`);
-    const items = [el.querySelector('.title'), el.querySelector('.sub'), ...el.querySelectorAll('.tag'), el.querySelector('.url')];
-    items.forEach((it, i) => { const s = 33.5 + i * .16, r = back(lin(t, s, s + .5));
-      it.style.opacity = out3(lin(t, s, s + .3)); it.style.transform = `translateY(${(1 - r) * 70}px) rotateX(${(1 - r) * 60}deg)`; });
-    const b = lin(t, 33.3, 34.8);
-    BUR.forEach((q) => { const r = out3(b) * q.v; q.d.style.opacity = b > 0 && b < 1 ? (1 - b) : 0;
-      q.d.style.transform = `translate(${Math.cos(q.a) * r}px,${Math.sin(q.a) * r + b * b * 200}px) scale(${q.s})`; });
-  }
-  // accent colour follows the theme scene
-  const acc = t < 30.0 ? '#f2b35a' : t < 31.4 ? '#8fc3ff' : t < 33.0 ? '#7fd6a8' : '#f2b35a';
-  document.documentElement.style.setProperty('--acc', acc);
-};
-</script>
+<!-- the real launcher; the renderer moves these into the 3D layer -->
+<div class="card" id="main"><iframe src="ui/index.html"></iframe><div id="ring"></div></div>
+<div class="card" id="side1"><iframe src="ui/index.html"></iframe></div>
+<div class="card" id="side2"><iframe src="ui/index.html"></iframe></div>
+<div id="set"><iframe src="ui/settings.html?policy=1"></iframe></div>
+<script type="module" src="stage.js"></script>
 </body></html>

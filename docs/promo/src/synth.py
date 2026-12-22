@@ -2,13 +2,14 @@ import json, wave, sys
 import numpy as np
 
 SR = 48000
-DUR = float(sys.argv[1]) if len(sys.argv) > 1 else 67.75
+TL = json.load(open('timeline.json'))
+DUR = TL['dur']
 N = int(SR * DUR)
 rng = np.random.default_rng(3)
 BPM = 112
 BEAT = 60 / BPM
-START = 3.4            # the drop: logo reveal
-END_HIT = 63.15         # end card impact
+START = TL['logo']            # the drop: logo reveal
+END_HIT = TL['end'] + .6       # end card impact: the icon lands
 
 
 def t_axis(n):
@@ -180,9 +181,9 @@ beat_t = START
 i = 0
 while beat_t < END_HIT - 0.05:
     place(music, kick(), beat_t)
-    if i % 4 in (1, 3) and beat_t > 5.0:
+    if i % 4 in (1, 3) and beat_t > TL['keys']:
         place(music, clap(), beat_t)
-    if beat_t > 6.9:
+    if beat_t > TL['type']:
         place(music, hat(), beat_t + BEAT / 2)
         if i % 4 == 3:
             place(music, hat(True), beat_t + BEAT / 2, 0.8)
@@ -203,25 +204,19 @@ music = music + wet * 0.6
 
 # ---------- effects ----------
 fx = np.zeros(N)
-place(fx, whoosh(0.9, 200, 2500), 2.7)
+place(fx, whoosh(START, 150, 1800), 0, 0.8)            # flying through the files
+place(fx, whoosh(0.9, 200, 2500), START - .7)
 place(fx, impact(), START, 0.9)
-place(fx, shimmer(), 4.0)
-place(fx, thunk(), 6.0)
-place(fx, thunk(), 6.15)
-place(fx, whoosh(0.9, 250, 5000), 6.75)
+place(fx, shimmer(), START + .6)
+place(fx, thunk(), TL['keys'] + .8)
+place(fx, thunk(), TL['keys'] + .95)
+place(fx, whoosh(0.9, 250, 5000), TL['type'] - .45)
+SOUNDS = {'click': click, 'space': thunk, 'pop': pop, 'whoosh': lambda: whoosh(0.6, 400, 6000) * .7}
 for at, kind in json.load(open('sfx.json')):
-    place(fx, click() if kind == 'click' else thunk(), at, 0.9)
-for at in (9.6, 13.6, 18.7, 22.2, 26.9, 30.2):
-    place(fx, pop(), at)
-place(fx, whoosh(0.6, 400, 6000), 12.5, 0.7)
-place(fx, whoosh(0.5, 500, 7000), 18.0)
-place(fx, whoosh(0.5, 500, 7000), 21.4)
-place(fx, whoosh(0.8, 300, 5000), 24.8)
-place(fx, whoosh(0.8, 300, 5000), 29.15)
-place(fx, whoosh(0.8, 200, 4000), 32.7)
+    place(fx, SOUNDS[kind](), at, 0.9)
+place(fx, whoosh(0.8, 200, 4000), TL['end'] - .1)
 place(fx, impact(), END_HIT, 1.0)
-place(fx, shimmer(), 33.8, 1.2)
-place(fx, shimmer(), 28.5, 0.6)
+place(fx, shimmer(), END_HIT + .7, 1.2)
 
 # fade out
 fade = int(1.5 * SR)
