@@ -45,7 +45,12 @@ pub struct ParsedQuery {
     /// Lowercase words that must not appear in the name or any folder above it (`-backup`).
     pub excludes: Vec<String>,
     /// Regular expressions the name must match (`/inv.*\.pdf$/`), case-insensitive.
+    /// Wildcard words (`cert*.pfx`) are stored here too, see [`wildcard`].
     pub regexes: Vec<regex::Regex>,
+    /// Bitmask of the letters in the wildcard words, for the prefilter.
+    wild_mask: u64,
+    /// Wildcards the name must not match (`-cert*.pfx`).
+    pub not_regexes: Vec<regex::Regex>,
     /// A regular expression that doesn't compile: nothing matches until it is fixed.
     pub bad_regex: bool,
     pub fuzzy: bool,
@@ -54,6 +59,18 @@ pub struct ParsedQuery {
 /// Compiled size cap: a hostile pattern can't make a huge automaton (the regex crate runs
 /// in linear time, so matching itself can't blow up).
 const REGEX_SIZE: usize = 1 << 20;
+
+fn build_regex(pattern: &str) -> Result<regex::Regex, regex::Error> {
+    regex::RegexBuilder::new(pattern).case_insensitive(true).size_limit(REGEX_SIZE).build()
+}
+
+/// `cert*.pfx` as a regular expression: `*` is any text, `?` one character. Found anywhere
+/// in the name, like every other word. `None`: only stars, which matches everything.
+fn wildcard(word: &str) -> Option<Result<regex::Regex, regex::Error>> {
+    let w = word.trim_matches('*');
+    let any: Vec<String> = w.split('*').map(|s| s.split('?').map(regex::escape).collect::<Vec<_>>().join(".")).collect();
+    (!w.is_empty()).then(|| build_regex(&any.join(".*")))
+}
 
 /// `.pdf`, `.tar`, `.7z`: a dot followed by 1–10 letters or digits.
 fn ext_token(tok: &str) -> Option<String> {
@@ -78,44 +95,71 @@ impl ParsedQuery {
         let mut terms = Vec::new();
         let mut path_terms = Vec::new();
         let mut exts: Vec<String> = Vec::new();
-        let (mut excludes, mut regexes, mut bad_regex) = (Vec::new(), Vec::new(), false);
+        let (mut excludes, mut regexes, mut not_regexes, mut bad_regex, mut wild_mask) = (Vec::new(), Vec::new(), Vec::new(), false, 0);
+        let is_wild = |w: &str| w.contains(['*', '?']);
         for tok in q.split_whitespace() {
             if regex && tok.len() > 2 && tok.starts_with('/') && tok.ends_with('/') {
-                match regex::RegexBuilder::new(&tok[1..tok.len() - 1]).case_insensitive(true).size_limit(REGEX_SIZE).build() {
+                match build_regex(&tok[1..tok.len() - 1]) {
                     Ok(r) => regexes.push(r),
                     Err(_) => bad_regex = true,
                 }
-            } else if let Some(w) = tok.strip_prefix('-').filter(|w| !w.is_empty()) {
-                excludes.push(w.to_lowercase());
-            } else if let Some(e) = ext_token(tok) {
-                if !exts.contains(&e) {
-                    exts.push(e);
+                continue;
+            }
+            if let Some(w) = tok.strip_prefix('-').filter(|w| !w.is_empty()) {
+                match is_wild(w).then(|| wildcard(w)) {
+                    None => excludes.push(w.to_lowercase()),
+                    Some(Some(Ok(r))) => not_regexes.push(r),
+                    Some(Some(Err(_))) => bad_regex = true,
+                    Some(None) => {}
                 }
-            } else if tok.contains(['/', '\\']) {
-                let norm = tok.replace('\\', "/").to_lowercase();
-                let (dir, last) = norm.rsplit_once('/').unwrap_or(("", norm.as_str()));
-                let dir = dir.trim_matches('/');
+                continue;
+            }
+            // `a+b*.pdf`: every part must match. Only with text on both sides, so `c++` is one word.
+            let parts: Vec<&str> = tok.split('+').collect();
+            for part in if parts.iter().all(|p| !p.is_empty()) { parts } else { vec![tok] } {
+                let (dir, last) = if let Some(e) = ext_token(part) {
+                    if !exts.contains(&e) {
+                        exts.push(e);
+                    }
+                    continue;
+                } else if part.contains(['/', '\\']) {
+                    let norm = part.replace('\\', "/");
+                    let (dir, last) = norm.rsplit_once('/').unwrap_or(("", norm.as_str()));
+                    (dir.trim_matches('/').to_lowercase(), last.to_string())
+                } else {
+                    (String::new(), part.to_string())
+                };
                 if !dir.is_empty() {
-                    path_terms.push(dir.to_string());
+                    path_terms.push(dir);
                 }
-                if !last.is_empty() {
-                    terms.push(Term::new(last, fuzzy));
+                match is_wild(&last).then(|| wildcard(&last)) {
+                    None if !last.is_empty() => terms.push(Term::new(&last, fuzzy)),
+                    Some(Some(Ok(r))) => {
+                        regexes.push(r);
+                        wild_mask |= crate::index::query_mask(&last.replace(['*', '?'], ""));
+                    }
+                    Some(Some(Err(_))) => bad_regex = true,
+                    _ => {}
                 }
-            } else {
-                terms.push(Term::new(tok, fuzzy));
             }
         }
         let ext_masks = exts.iter().map(|e| crate::index::query_mask(e)).collect();
-        ParsedQuery { terms, path_terms, exts, ext_masks, excludes, regexes, bad_regex, fuzzy }
+        ParsedQuery { terms, path_terms, exts, ext_masks, excludes, regexes, wild_mask, not_regexes, bad_regex, fuzzy }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.terms.is_empty() && self.path_terms.is_empty() && self.exts.is_empty() && self.excludes.is_empty() && self.regexes.is_empty() && !self.bad_regex
+        self.terms.is_empty()
+            && self.path_terms.is_empty()
+            && self.exts.is_empty()
+            && self.excludes.is_empty()
+            && self.regexes.is_empty()
+            && self.not_regexes.is_empty()
+            && !self.bad_regex
     }
 
     /// Passes the regular expressions? (Always, without any.)
     pub fn regex_ok(&self, name: &str) -> bool {
-        regexes_ok(self, &self.regexes, name)
+        regexes_ok(self, &self.regexes, &self.not_regexes, name)
     }
 
     /// Contains `path` an excluded word? For results outside the index (apps, history, documents).
@@ -127,7 +171,8 @@ impl ParsedQuery {
     }
 
     fn same_filters(&self, prev: &ParsedQuery) -> bool {
-        self.excludes == prev.excludes && self.bad_regex == prev.bad_regex && self.regexes.iter().map(|r| r.as_str()).eq(prev.regexes.iter().map(|r| r.as_str()))
+        let same = |a: &[regex::Regex], b: &[regex::Regex]| a.iter().map(|r| r.as_str()).eq(b.iter().map(|r| r.as_str()));
+        self.excludes == prev.excludes && self.bad_regex == prev.bad_regex && same(&self.regexes, &prev.regexes) && same(&self.not_regexes, &prev.not_regexes)
     }
 
     /// Passes the extension filters? `is_file`: folders and apps have no extension to match.
@@ -185,7 +230,8 @@ impl ParsedQuery {
         k.extend(exts.iter().map(|s| s.as_str()));
         let excl: Vec<String> = self.excludes.iter().map(|e| format!("-{e}")).collect();
         k.extend(excl.iter().map(|s| s.as_str()));
-        let res: Vec<String> = self.regexes.iter().map(|r| format!("/{}/", r.as_str())).collect();
+        let mut res: Vec<String> = self.regexes.iter().map(|r| format!("/{}/", r.as_str())).collect();
+        res.extend(self.not_regexes.iter().map(|r| format!("-/{}/", r.as_str())));
         k.extend(res.iter().map(|s| s.as_str()));
         k.join("\u{1f}")
     }
@@ -239,9 +285,10 @@ pub(crate) fn scope_allows(m: &Meta, scope: Scope, recent_cutoff: i64) -> bool {
     }
 }
 
-/// `own`: this thread's copy of `q.regexes` (a shared `Regex` makes threads wait on its cache).
-fn regexes_ok(q: &ParsedQuery, own: &[regex::Regex], name: &str) -> bool {
-    !q.bad_regex && own.iter().all(|r| r.is_match(name))
+/// `own`, `not`: this thread's copies of `q.regexes` and `q.not_regexes` (a shared `Regex`
+/// makes threads wait on its cache).
+fn regexes_ok(q: &ParsedQuery, own: &[regex::Regex], not: &[regex::Regex], name: &str) -> bool {
+    !q.bad_regex && own.iter().all(|r| r.is_match(name)) && !not.iter().any(|r| r.is_match(name))
 }
 
 fn contains_ci(hay: &str, needle_lower: &str) -> bool {
@@ -318,7 +365,7 @@ impl Index {
     }
 
     #[inline]
-    fn score_one(&self, id: u32, q: &ParsedQuery, o: &SearchOpts, m: &mut Matcher, buf: &mut Vec<char>, res: &[regex::Regex]) -> Option<i32> {
+    fn score_one(&self, id: u32, q: &ParsedQuery, o: &SearchOpts, m: &mut Matcher, buf: &mut Vec<char>, res: &(Vec<regex::Regex>, Vec<regex::Regex>)) -> Option<i32> {
         let meta = &self.meta[id as usize];
         if meta.flags & (F_DELETED | F_ROOT) != 0 || !scope_allows(meta, o.scope, o.recent_cutoff) {
             return None;
@@ -327,7 +374,7 @@ impl Index {
         if !q.terms.is_empty() && !q.terms.iter().any(|t| mask & t.mask == t.mask) {
             return None;
         }
-        if !q.ext_mask_ok(mask) {
+        if !q.ext_mask_ok(mask) || mask & q.wild_mask != q.wild_mask {
             return None;
         }
         let name = self.name(id);
@@ -356,7 +403,7 @@ impl Index {
         if !q.path_terms.is_empty() && !self.dir_matches(id, &q.path_terms) {
             return None;
         }
-        if !regexes_ok(q, res, name) || q.excludes.iter().any(|e| contains_ci(name, e) || self.ancestor_contains(meta.parent, e)) {
+        if !regexes_ok(q, &res.0, &res.1, name) || q.excludes.iter().any(|e| contains_ci(name, e) || self.ancestor_contains(meta.parent, e)) {
             return None;
         }
         total += name_bonus(name, q);
@@ -380,7 +427,7 @@ impl Index {
         let parts: Vec<Option<ChunkOut>> = (0..n_chunks)
             .into_par_iter()
             .map_init(
-                || (matcher(), Vec::<char>::new(), q.regexes.clone()),
+                || (matcher(), Vec::<char>::new(), (q.regexes.clone(), q.not_regexes.clone())),
                 |(m, buf, res), ci| {
                     if cancel.load(Ordering::Relaxed) != gen {
                         return None;
@@ -618,6 +665,14 @@ mod tests {
         assert!(!p("inv -backup").refines(&p("inv -back")));
         assert!(!p("inv /a/").refines(&p("inv")));
         assert!(p("invo -backup").refines(&p("inv -backup")));
+        // Wildcards: `*` and `?`, anywhere in the name; `+` joins parts that must all match.
+        assert_eq!(sorted("INV*.pdf"), vec!["Invisible files guide.pdf", "Invoice-2026-11.pdf", "Invoice-2026-11.pdf"]);
+        assert_eq!(sorted("guide+inv*.pdf"), vec!["Invisible files guide.pdf"]);
+        assert_eq!(sorted("inv -*guide*"), sorted("inv -guide"));
+        assert_eq!(sorted("Invoice-2026-1?.pdf").len(), 2);
+        assert!(sorted("inv[*").is_empty() && sorted("*") == sorted(""));
+        assert!(p("c++").terms.len() == 1 && p("a+b").terms.len() == 2 && p("a+b").regexes.is_empty());
+        assert!(!p("inv*a").refines(&p("inv*")) && !p("inv -a*b").refines(&p("inv -a*")));
     }
 
     #[test]

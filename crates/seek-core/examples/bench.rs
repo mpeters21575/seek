@@ -94,7 +94,7 @@ fn main() {
     }
 
     println!("\nworst case: every query from scratch (no refinement), 20 runs each");
-    for text in ["e", "in", "inv", "invoice", "finance inv", "docs/rep", "xyzzyq", "inv -backup", r"/inv.*\.pdf$/", r"/e/"] {
+    for text in ["e", "in", "inv", "invoice", "finance inv", "docs/rep", "xyzzyq", "inv -backup", r"/inv.*\.pdf$/", r"/e/", "inv*.pdf", "guide+inv*.pdf"] {
         let q = ParsedQuery::parse(text, true, true);
         let o = SearchOpts { scope: Scope::All, recent_cutoff: cutoff, now, candidates: None, k: 300 };
         let mut times: Vec<u128> = (0..20)

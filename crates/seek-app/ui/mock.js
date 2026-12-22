@@ -105,11 +105,16 @@
   async function invoke(cmd, args = {}) {
     switch (cmd) {
       case 'search': {
-        // The engine's query words, roughly: `-x` leaves out, `.pdf` is a type, `/re/` a regex.
-        const words = args.q.trim().split(/\s+/).filter(Boolean);
-        const isRe = (w) => state.settings.regex && w.length > 2 && w.startsWith('/') && w.endsWith('/');
+        // The engine's query words, roughly: `-x` leaves out, `.pdf` is a type, `/re/` a regex,
+        // `a*.pdf` a wildcard and `a+b` two words.
+        const wild = (w) => w.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+        const words = args.q.trim().split(/\s+/).filter(Boolean)
+          .flatMap((w) => (w[0] !== '-' && w.split('+').every(Boolean) ? w.split('+') : [w]))
+          .map((w) => (!/[*?]/.test(w) || w[0] === '/' ? w : w[0] === '-' ? '-/' + wild(w.slice(1)) + '/' : '/' + wild(w) + '/'));
+        const isRe = (w) => w.length > 2 && w.startsWith('/') && w.endsWith('/') && (state.settings.regex || /[*?]/.test(args.q));
+        const notRes = words.filter((w) => w.startsWith('-/')).map((w) => new RegExp(w.slice(2, -1), 'i'));
         const res = words.filter(isRe).map((w) => { try { return new RegExp(w.slice(1, -1), 'i'); } catch { return /$^/; } });
-        const plain = words.filter((w) => !isRe(w)).map((w) => w.toLowerCase());
+        const plain = words.filter((w) => !isRe(w) && !w.startsWith('-/')).map((w) => w.toLowerCase());
         const excl = plain.filter((w) => w.length > 1 && w[0] === '-').map((w) => w.slice(1));
         const exts = plain.filter((w) => /^\.[a-z0-9]{1,10}$/.test(w)).map((w) => w.slice(1));
         const terms = plain.filter((w) => !(w.length > 1 && w[0] === '-') && !/^\.[a-z0-9]{1,10}$/.test(w));
@@ -120,7 +125,7 @@
           const hay = ((it.match || it.name) + ' ' + it.dir).toLowerCase();
           return terms.every((t) => hay.includes(t)) && !excl.some((e) => hay.includes(e))
             && (!exts.length || ((it.kind === 'file' || it.git) && exts.some((e) => it.ext.toLowerCase().startsWith(e))))
-            && res.every((r) => r.test(it.name));
+            && res.every((r) => r.test(it.name)) && !notRes.some((r) => r.test(it.name));
         });
         // Same name and size: one result that lists every copy (as the engine does).
         const groups = new Map();
